@@ -55,13 +55,31 @@ export async function writeQuestions(items) {
       };
       const row = existing.get(Number(item.id));
       if (row) {
-        await row.update(fields, { transaction });
+        await row.update(
+          {
+            ...fields,
+            code: row.code || item.code || `Q${row.id}`,
+            section: item.section ?? row.section,
+            options: item.options ?? row.options,
+            showIf: item.showIf ?? row.showIf,
+          },
+          { transaction },
+        );
         keep.add(row.id);
       } else {
         const created = await Question.create(
-          { ...fields, section: item.section || null, options: item.options || null, showIf: item.showIf || null },
+          {
+            ...fields,
+            code: item.code || null,
+            section: item.section || null,
+            options: item.options || null,
+            showIf: item.showIf || null,
+          },
           { transaction },
         );
+        if (!created.code) {
+          await created.update({ code: `Q${created.id}` }, { transaction });
+        }
         keep.add(created.id);
       }
     }

@@ -89,10 +89,14 @@
       var voiceActive = false;
       var voiceCancelled = false;
       var voiceSessionReady = false;
+      var voiceGreetingSent = false;
       var voiceSessionCreated = false;
       var voiceSessionUpdateSent = false;
       var voiceSessionConfig = null;
       var voiceSpeechDetected = false;
+      var voiceReplyActive = false;
+      var voiceReplyQueue = [];
+      var voiceReplyCompletionTimer = null;
       var sending = false;
       var processingVoiceTranscript = false;
       var voiceTranscriptQueue = [];
@@ -210,7 +214,7 @@
         processingVoiceTranscript = true;
         var transcript = voiceTranscriptQueue.shift();
         submitMessage(transcript, true)
-            .then(speakVoiceReply)
+            .then(queueVoiceReply)
             .catch(function () {})
             .finally(function () {
               processingVoiceTranscript = false;
@@ -218,8 +222,34 @@
             });
       }
 
-      function speakVoiceReply(text) {
-        if (!voiceEvents || voiceEvents.readyState !== "open" || !voiceSessionReady || !text) return;
+      function setMicrophoneEnabled(enabled) {
+        if (!microphoneStream) return;
+        microphoneStream.getAudioTracks().forEach(function (track) {
+          track.enabled = enabled;
+        });
+      }
+
+      function queueVoiceReply(text) {
+        var reply = String(text || "").trim();
+        if (!reply) {
+          setMicrophoneEnabled(true);
+          return;
+        }
+        voiceReplyQueue.push(reply);
+        processVoiceReplyQueue();
+      }
+
+      function processVoiceReplyQueue() {
+        if (
+          voiceReplyActive ||
+          !voiceEvents ||
+          voiceEvents.readyState !== "open" ||
+          !voiceSessionReady ||
+          !voiceReplyQueue.length
+        ) return;
+        voiceReplyActive = true;
+        setMicrophoneEnabled(false);
+        var text = voiceReplyQueue.shift();
         voiceEvents.send(JSON.stringify({
             type: "response.create",
             response: {
@@ -228,6 +258,32 @@
               max_output_tokens: 512,
             },
         }));
+      }
+
+      function completeVoiceReply() {
+        if (voiceReplyCompletionTimer) {
+          clearTimeout(voiceReplyCompletionTimer);
+          voiceReplyCompletionTimer = null;
+        }
+        if (!voiceReplyActive) return;
+        voiceReplyActive = false;
+        if (voiceReplyQueue.length) {
+          processVoiceReplyQueue();
+        } else {
+          setMicrophoneEnabled(true);
+        }
+      }
+
+      function speakInitialVoiceReply() {
+        if (
+          voiceGreetingSent ||
+          voiceCancelled ||
+          !voiceSessionReady ||
+          !voiceEvents ||
+          voiceEvents.readyState !== "open"
+        ) return;
+        voiceGreetingSent = true;
+        queueVoiceReply(lastAssistantReply);
       }
 
       function configureVoiceSession() {
@@ -257,10 +313,17 @@
         voiceStarting = true;
         voiceCancelled = false;
         voiceSessionReady = false;
+        voiceGreetingSent = false;
         voiceSessionCreated = false;
         voiceSessionUpdateSent = false;
         voiceSessionConfig = null;
         voiceSpeechDetected = false;
+        voiceReplyActive = false;
+        voiceReplyQueue = [];
+        if (voiceReplyCompletionTimer) {
+          clearTimeout(voiceReplyCompletionTimer);
+          voiceReplyCompletionTimer = null;
+        }
         processedVoiceItems = Object.create(null);
         voiceTranscriptQueue = [];
         voiceButton.disabled = true;
@@ -326,16 +389,18 @@
                 configureVoiceSession();
               } else if (message.type === "session.updated") {
                 voiceSessionReady = true;
-                if (microphoneStream) {
-                  microphoneStream.getAudioTracks().forEach(function (track) {
-                    track.enabled = true;
-                  });
-                }
                 setStatus("Voice chat is connected. Speak naturally, or end the call when finished.");
+                speakInitialVoiceReply();
                 processVoiceTranscriptQueue();
               }
               if (message.type === "input_audio_buffer.speech_started") {
                 voiceSpeechDetected = true;
+              } else if (message.type === "output_audio_buffer.stopped") {
+                completeVoiceReply();
+              } else if (message.type === "response.done") {
+                if (voiceReplyActive && !voiceReplyCompletionTimer) {
+                  voiceReplyCompletionTimer = setTimeout(completeVoiceReply, 750);
+                }
               } else if (message.type === "error") {
                 failVoice(message.error && message.error.message || "Voice chat encountered an error.");
               } else if (message.type === "conversation.item.input_audio_transcription.completed") {
@@ -349,7 +414,7 @@
                 voiceSpeechDetected = false;
                 if (failedSpeechDetected) {
                   setStatus("I couldn't understand that. Please try saying it again.", true);
-                  speakVoiceReply("I couldn't understand that. Please try saying it again.");
+                  queueVoiceReply("I couldn't understand that. Please try saying it again.");
                 }
               }
             });
@@ -405,6 +470,12 @@
         voiceCancelled = true;
         var token = voiceSessionToken;
         voiceTranscriptQueue = [];
+        voiceReplyQueue = [];
+        voiceReplyActive = false;
+        if (voiceReplyCompletionTimer) {
+          clearTimeout(voiceReplyCompletionTimer);
+          voiceReplyCompletionTimer = null;
+        }
         releaseVoiceResources();
         voiceSessionToken = "";
         voiceStarting = false;
@@ -425,6 +496,12 @@
         voiceCancelled = true;
         var token = voiceSessionToken;
         voiceTranscriptQueue = [];
+        voiceReplyQueue = [];
+        voiceReplyActive = false;
+        if (voiceReplyCompletionTimer) {
+          clearTimeout(voiceReplyCompletionTimer);
+          voiceReplyCompletionTimer = null;
+        }
         releaseVoiceResources();
         voiceSessionToken = "";
         voiceStarting = false;

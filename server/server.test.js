@@ -255,7 +255,9 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(response.headers.get("content-type") || "", /javascript/);
     const source = await response.text();
     assert.match(source, /attachShadow/);
-    assert.doesNotMatch(source, /speakInitialVoiceReply/);
+    assert.match(source, /speakInitialVoiceReply/);
+    assert.match(source, /output_audio_buffer\.stopped/);
+    assert.match(source, /voiceReplyQueue/);
     assert.match(source, /input_audio_buffer\.speech_started/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
   });

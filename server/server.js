@@ -393,7 +393,9 @@ function dbConditionMet(condition, answers) {
 }
 
 async function nextIntakeQuestion(state) {
-  const questions = await readQuestions();
+  const questions = Array.isArray(state.questions)
+    ? state.questions
+    : await readQuestions();
   return questions.find(
     (question) =>
       !state.answers[question.code] &&
@@ -412,7 +414,9 @@ async function intakePrompt(state) {
     const name = [state.answers.A02?.text, state.answers.A03?.text].filter(Boolean).join(" ") || "not given";
     return `Let me confirm. Your name is ${name}, your main concern is ${concern}, and your symptoms are ${symptoms}. Is all of this correct?`;
   }
-  const questions = await readQuestions();
+  const questions = Array.isArray(state.questions)
+    ? state.questions
+    : await readQuestions();
   const question = questions.find((item) => item.code === state.pendingCode);
   return question?.prompt || "What else would you like to add?";
 }
@@ -754,6 +758,9 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
   const intakeState = createIntakeState(assistant?.configuration?.intakeEnabled !== false);
+  if (intakeState.active) {
+    intakeState.questions = await readQuestions();
+  }
   const conversation = await Conversation.create({
     publicSessionId,
     assistantId: widget.assistantId,
@@ -888,7 +895,9 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
           : "Thank you. Your information needs review by the care team before it is finalized.";
       }
     } else {
-      const questions = await readQuestions();
+      const questions = Array.isArray(state.questions)
+        ? state.questions
+        : await readQuestions();
       const question = questions.find((item) => item.code === state.pendingCode);
       const answer = question ? await normalizeDbAnswer(question, content) : null;
       if (!answer) {
@@ -2068,9 +2077,13 @@ async function saveReceptionistQuestions(nextQuestions) {
         )
         .map((question, index) => ({
           id: question.id ?? index + 1,
+          code: question.code || undefined,
+          section: question.section || undefined,
           prompt: question.prompt.trim(),
           type: question.type || "text",
           required: Boolean(question.required),
+          options: Array.isArray(question.options) ? question.options : undefined,
+          showIf: question.showIf || undefined,
         }))
     : [];
 
