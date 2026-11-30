@@ -2,8 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 process.env.NODE_ENV = "test";
-const { app, buildRealtimeVoiceSession, cloneIntakeState, normalizeSdpOffer } =
-  await import("./server.js");
+const {
+  app,
+  buildRealtimeVoiceSession,
+  cloneIntakeState,
+  generateIntakeConsentPrompt,
+  normalizeSdpOffer,
+} = await import("./server.js");
 
 const DEMO_ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@clinic.local";
 const DEMO_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMe123!";
@@ -171,7 +176,7 @@ test("SDP offers are normalized to CRLF and retain a final line ending", () => {
 
 test("realtime voice sessions use the configured model and voice", () => {
   const session = buildRealtimeVoiceSession(
-    { voice: "coral" },
+    { voice: "coral", language: "fil" },
     { OPENAI_REALTIME_MODEL: "gpt-realtime-mini", OPENAI_VOICE: "alloy" },
   );
 
@@ -188,7 +193,50 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
   assert.deepEqual(session.output_modalities, ["audio"]);
   assert.match(session.instructions, /AI Virtual Medical Assistant/i);
+  assert.match(session.instructions, /language code "fil"/i);
+  assert.match(session.instructions, /do not switch to the user's language/i);
   assert.match(session.instructions, /managed conversation/i);
+});
+
+test("AI intake consent prompts follow the assistant instructions and language", async () => {
+  let request;
+  const provider = {
+    responses: {
+      create: async (input) => {
+        request = input;
+        return {
+          output_text:
+            "Maaari ko bang i-save ang ilang detalye para sa inyong medical team? Pakisagot ng oo o hindi.",
+        };
+      },
+    },
+  };
+
+  const prompt = await generateIntakeConsentPrompt(
+    {
+      instructions: "Speak warmly and briefly.",
+      language: "fil",
+      model: "test-model",
+    },
+    provider,
+  );
+
+  assert.match(prompt, /medical team/i);
+  assert.equal(request.model, "test-model");
+  assert.match(request.instructions, /Speak warmly and briefly/);
+  assert.match(request.instructions, /language code "fil"/i);
+  assert.match(request.instructions, /explicitly require a yes or no answer/i);
+});
+
+test("intake state preserves the generated consent prompt", () => {
+  const state = cloneIntakeState({
+    consentPrompt: "May I save a few details? Please answer yes or no.",
+  });
+
+  assert.equal(
+    state.consentPrompt,
+    "May I save a few details? Please answer yes or no.",
+  );
 });
 
 test("default VMA instructions are available to the assistant editor", async () => {

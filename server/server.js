@@ -66,12 +66,22 @@ const openaiClient = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   : null;
 
+function configuredAssistantLanguage(configuration) {
+  return String(configuration?.language || "en").trim().toLowerCase();
+}
+
+function assistantLanguageInstruction(configuration) {
+  const language = configuredAssistantLanguage(configuration);
+  return `Always communicate only in language code "${language}". Do not switch to the user's language. Translate every spoken or written response into this assigned language, regardless of the language used by the caller.`;
+}
+
 function buildRealtimeVoiceSession(configuration, env = process.env) {
   return {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
     instructions: [
       configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+      assistantLanguageInstruction(configuration),
       "For this managed conversation, do not respond automatically. The application handles each user turn, intake consent, questionnaire state, and persistence. When asked to respond, speak only the supplied text without adding or changing any words.",
     ].join("\n\n"),
     audio: {
@@ -453,9 +463,36 @@ async function nextIntakeQuestion(state) {
   ) || null;
 }
 
+export async function generateIntakeConsentPrompt(
+  configuration,
+  provider = openaiClient,
+) {
+  const fallback =
+    "I would like to collect a few details to share with our medical team. Do you consent to saving this intake information? Please say yes or no.";
+  if (!provider) return fallback;
+
+  const response = await provider.responses.create({
+    model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
+    instructions: [
+      configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+      assistantLanguageInstruction(configuration),
+      "Create one concise, natural intake-consent question. Clearly explain that the assistant wants to collect patient details and share the saved information with the clinic's medical team. The question must explicitly require a yes or no answer. Do not add any other question or clinical advice. Return only the sentence to speak or display.",
+    ].join("\n\n"),
+    input: "Create the intake consent prompt for the patient.",
+    max_output_tokens: 160,
+    temperature: 0.4,
+  });
+  const prompt = String(response.output_text || "").trim();
+  if (!prompt) {
+    throw new Error("The AI provider returned an empty intake consent prompt.");
+  }
+  return prompt;
+}
+
 async function intakePrompt(state) {
   if (state.pendingCode === "consent") {
-    return "I would like to collect a few details to share with our medical team. Do you consent to saving this intake information? Please say yes or no.";
+    return state.consentPrompt ||
+      "I would like to collect a few details to share with our medical team. Do you consent to saving this intake information? Please say yes or no.";
   }
   if (state.pendingCode === "recap") {
     const concern = state.answers.B02?.text || "not given";
@@ -834,6 +871,22 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
   const intakeState = createIntakeState(assistant?.configuration?.intakeEnabled !== false);
   if (intakeState.active) {
     intakeState.questions = await readQuestions();
+    try {
+      intakeState.consentPrompt = await generateIntakeConsentPrompt(
+        assistant?.configuration,
+      );
+    } catch (error) {
+      await ApiLog.create({
+        provider: "openai",
+        endpoint: "responses.intake_consent",
+        statusCode: 502,
+        latencyMs: 0,
+        error: error.message,
+      });
+      return res.status(502).json({
+        message: "Could not prepare the assistant's intake consent prompt.",
+      });
+    }
   }
   const conversation = await Conversation.create({
     publicSessionId,
@@ -932,7 +985,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     const state = cloneIntakeState(conversation.intakeState);
     let shouldSaveQuestionnaire = false;
     let intakeContent = content;
-    if (fromVoice && openaiClient) {
+    if (openaiClient) {
       try {
         const normalized = await normalizeVoiceIntake(content, configuration);
         intakeContent = normalized.content;
@@ -1002,7 +1055,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     }
 
     try {
-      reply = await translateReply(reply, state.callerLanguage || configuration?.language, configuration);
+      reply = await translateReply(reply, configuredAssistantLanguage(configuration), configuration);
     } catch (error) {
       await ApiLog.create({
         provider: "openai",
@@ -1062,10 +1115,8 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   }
   const instructions = [
     configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+    assistantLanguageInstruction(configuration),
     configuration?.knowledgeBase ? `Knowledge base:\n${configuration.knowledgeBase}` : "",
-    fromVoice
-      ? "Reply in the same language as the user's current message. Interpret the message naturally and translate your response when needed."
-      : "",
   ].filter(Boolean).join("\n\n");
   const previousResponse = await Message.findOne({
     where: {

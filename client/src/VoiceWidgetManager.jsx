@@ -291,7 +291,7 @@ export function VoiceWidgetManager({ onToast }) {
               <select value={language} onChange={(event) => setLanguage(event.target.value)}>
                 {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
               </select>
-              <small>Initial assistant language; voice chat detects each caller's language automatically.</small>
+              <small>Assigned response language for both voice and text chat. The assistant will not switch languages.</small>
             </label>
             <label className="assistant-field">
               <span>Instructions <small>Optional</small></span>
