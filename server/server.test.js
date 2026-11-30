@@ -270,6 +270,11 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /startMixedVoiceRecording/);
     assert.match(source, /X-Recording-Consent/);
     assert.match(source, /recording consent was not given/);
+    assert.match(source, /conversation\.item\.input_audio_transcription\.delta/);
+    assert.match(source, /pendingVoiceTranscriptItem/);
+    assert.match(source, /ai-chat-tab/);
+    assert.match(source, /ai-voice-tab/);
+    assert.match(source, /setConversationMode/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
   });
 });

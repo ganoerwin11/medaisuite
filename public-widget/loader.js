@@ -23,8 +23,10 @@
     ".ai-panel{display:flex;flex-direction:column;width:360px;height:520px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #dfe3ea;border-radius:16px;overflow:hidden;box-shadow:0 18px 50px #0003}",
     ".ai-header{min-height:54px;padding:12px 15px;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:12px}",
     ".ai-header strong{font-size:15px;line-height:1.3}.ai-header button{width:30px;height:30px;border:0;border-radius:8px;background:#ffffff20;color:inherit;cursor:pointer;font-size:20px}",
+    ".ai-tabs{display:flex;padding:8px 10px 0;gap:6px;background:#f8f9fc;border-bottom:1px solid #e5e7eb}.ai-tab{flex:1;border:0;border-bottom:2px solid transparent;padding:8px;border-radius:8px 8px 0 0;background:transparent;color:#667085;font-size:12px;font-weight:700;cursor:pointer}.ai-tab[aria-selected=true]{color:var(--ai-primary);border-bottom-color:var(--ai-primary);background:#fff}",
     ".ai-messages{flex:1;overflow:auto;padding:14px;background:#f8f9fc}",
     ".ai-message{max-width:84%;margin:8px 0;padding:10px 12px;border-radius:13px;font-size:13px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}",
+    ".ai-message.ai-live{opacity:.7;border:1px dashed #b8b3ff}",
     ".ai-message.user{margin-left:auto;background:#ecebff;color:#37336b}.ai-message.assistant{background:#fff;border:1px solid #e8ebf2;color:#3f4a5e;box-shadow:0 2px 6px #1f29370a}",
     ".ai-status{min-height:18px;margin:0;padding:3px 12px;color:#667085;background:#f8f9fc;font-size:11px;line-height:1.4}",
     ".ai-status.error{color:#b42318}.ai-voice-note{margin:0;padding:0 12px 8px;color:#7a8495;background:#f8f9fc;font-size:10px}",
@@ -34,6 +36,7 @@
     ".ai-form button:disabled,.ai-voice:disabled{opacity:.55;cursor:wait}.ai-voice-row{display:flex;align-items:center;gap:8px;padding:0 10px 10px;background:#fff}",
     ".ai-voice{background:#344054}.ai-voice[aria-pressed=true]{background:#b42318}.ai-voice-note{line-height:1.4}",
     ".ai-audio{display:none}.ai-widget [hidden]{display:none!important}",
+    ".ai-mode-note{margin:0;padding:12px;color:#667085;background:#fff;font-size:11px;line-height:1.5}",
     "@media(max-width:480px){.ai-panel{position:fixed;inset:0;width:100vw;height:100dvh;max-height:none;border:0;border-radius:0}.ai-widget.bottom-left,.ai-widget.bottom-right{left:0;right:0;bottom:0}}",
   ].join("");
   shadow.appendChild(style);
@@ -57,6 +60,10 @@
         '<button class="ai-button" aria-label="Open chat" style="background:' + config.buttonColor + '">Chat</button>' +
         '<section class="ai-panel" aria-label="' + escapeHtml(config.title) + '" ' + (config.initialOpen ? "" : "hidden") + '>' +
         '<header class="ai-header" style="background:' + config.primaryColor + '"><strong>' + escapeHtml(config.title) + '</strong><button class="ai-close" type="button" aria-label="Close chat">×</button></header>' +
+        '<div class="ai-tabs" role="tablist" aria-label="Conversation mode">' +
+          (config.textEnabled ? '<button class="ai-tab ai-chat-tab" type="button" role="tab" aria-selected="true">Chat</button>' : "") +
+          (config.voiceEnabled ? '<button class="ai-tab ai-voice-tab" type="button" role="tab" aria-selected="' + (!config.textEnabled ? "true" : "false") + '">Voice chat</button>' : "") +
+        "</div>" +
         '<div class="ai-messages" role="log" aria-live="polite"><div class="ai-message assistant">' + escapeHtml(config.welcomeMessage || "How can I help?") + "</div></div>" +
         '<p class="ai-status" role="status" aria-live="polite"></p>' +
         (config.voiceEnabled
@@ -72,6 +79,7 @@
         (config.voiceEnabled
           ? '<div class="ai-voice-row"><button class="ai-voice" type="button" aria-pressed="false">Start voice chat</button></div>'
           : "") +
+        '<p class="ai-mode-note" hidden></p>' +
         '<audio class="ai-audio" autoplay playsinline></audio>' +
         "</section></div>";
 
@@ -84,6 +92,10 @@
       var input = form && form.querySelector("input");
       var sendButton = form && form.querySelector('button[type="submit"]');
       var voiceButton = root.querySelector(".ai-voice");
+      var chatTab = root.querySelector(".ai-chat-tab");
+      var voiceTab = root.querySelector(".ai-voice-tab");
+      var voiceNote = root.querySelector(".ai-voice-note");
+      var modeNote = root.querySelector(".ai-mode-note");
       var remoteAudio = root.querySelector(".ai-audio");
       var sessionToken = "";
       var sessionPromise = null;
@@ -112,7 +124,31 @@
       var processingVoiceTranscript = false;
       var voiceTranscriptQueue = [];
       var processedVoiceItems = Object.create(null);
+      var pendingVoiceTranscriptItem = null;
+      var pendingVoiceTranscriptText = "";
       var lastAssistantReply = config.welcomeMessage || "How can I help you today?";
+      root.style.setProperty("--ai-primary", config.primaryColor);
+
+      function setConversationMode(mode) {
+        var chatMode = mode === "chat" || !config.voiceEnabled;
+        if (chatTab) {
+          chatTab.setAttribute("aria-selected", chatMode ? "true" : "false");
+        }
+        if (voiceTab) {
+          voiceTab.setAttribute("aria-selected", chatMode ? "false" : "true");
+        }
+        if (form) form.hidden = !chatMode;
+        if (voiceButton) voiceButton.parentElement.hidden = chatMode;
+        if (voiceNote) voiceNote.hidden = chatMode;
+        modeNote.hidden = !chatMode || !voiceActive && !voiceStarting;
+        if (!modeNote.hidden) {
+          modeNote.textContent = "Voice chat is still active. Switch to the Voice chat tab to end the call.";
+        }
+      }
+
+      if (chatTab) chatTab.addEventListener("click", function () { setConversationMode("chat"); });
+      if (voiceTab) voiceTab.addEventListener("click", function () { setConversationMode("voice"); });
+      setConversationMode(config.textEnabled ? "chat" : "voice");
 
       function setStatus(message, isError) {
         status.textContent = message || "";
@@ -178,12 +214,17 @@
         });
       }
 
-      function submitMessage(text, fromVoice) {
+      function submitMessage(text, fromVoice, existingMessageElement) {
         if (sending) return Promise.reject(new Error("A message is already being processed."));
         sending = true;
         setTextDisabled(true);
         setStatus(fromVoice ? "Processing what you said..." : "Sending message...");
-        appendMessage(messages, "user", text);
+        if (existingMessageElement) {
+          existingMessageElement.textContent = text;
+          messages.scrollTop = messages.scrollHeight;
+        } else {
+          appendMessage(messages, "user", text);
+        }
 
         return ensureSession()
             .then(function (token) {
@@ -219,11 +260,19 @@
 
       function queueVoiceTranscript(transcript) {
         var text = String(transcript || "").trim();
+        var transcriptItem = pendingVoiceTranscriptItem;
+        pendingVoiceTranscriptItem = null;
+        pendingVoiceTranscriptText = "";
         if (!text || text.length > 4000) {
+          if (transcriptItem) transcriptItem.remove();
           requestVoiceRepeat();
           return;
         }
-        voiceTranscriptQueue.push(text);
+        if (transcriptItem) {
+          transcriptItem.textContent = text;
+          transcriptItem.classList.remove("ai-live");
+        }
+        voiceTranscriptQueue.push({ text: text, element: transcriptItem });
         processVoiceTranscriptQueue();
       }
 
@@ -236,7 +285,7 @@
         if (processingVoiceTranscript || sending || !voiceActive || !voiceTranscriptQueue.length) return;
         processingVoiceTranscript = true;
         var transcript = voiceTranscriptQueue.shift();
-        submitMessage(transcript, true)
+        submitMessage(transcript.text, true, transcript.element)
             .then(queueVoiceReply)
             .catch(function () {})
             .finally(function () {
@@ -364,6 +413,8 @@
         }
         processedVoiceItems = Object.create(null);
         voiceTranscriptQueue = [];
+        pendingVoiceTranscriptItem = null;
+        pendingVoiceTranscriptText = "";
         voiceButton.disabled = true;
         voiceButton.textContent = "Connecting...";
         setTextDisabled(true);
@@ -404,6 +455,7 @@
                 voiceButton.textContent = "End voice chat";
                 voiceButton.setAttribute("aria-pressed", "true");
                 setTextDisabled(true);
+                if (chatTab && chatTab.getAttribute("aria-selected") === "true") setConversationMode("chat");
                 setStatus("Finishing voice setup...");
                 processVoiceTranscriptQueue();
               } else if (voicePeer && voicePeer.connectionState === "failed") {
@@ -434,6 +486,16 @@
               }
               if (message.type === "input_audio_buffer.speech_started") {
                 voiceSpeechDetected = true;
+                pendingVoiceTranscriptText = "";
+                pendingVoiceTranscriptItem = appendMessage(messages, "user", "Listening…");
+                pendingVoiceTranscriptItem.classList.add("ai-live");
+              } else if (
+                message.type === "conversation.item.input_audio_transcription.delta" &&
+                pendingVoiceTranscriptItem
+              ) {
+                pendingVoiceTranscriptText += String(message.delta || message.transcript || "");
+                pendingVoiceTranscriptItem.textContent = pendingVoiceTranscriptText || "Listening…";
+                messages.scrollTop = messages.scrollHeight;
               } else if (message.type === "output_audio_buffer.stopped") {
                 completeVoiceReply();
               } else if (message.type === "response.done") {
@@ -447,11 +509,15 @@
                 if (message.item_id) processedVoiceItems[message.item_id] = true;
                 var speechDetected = voiceSpeechDetected;
                 voiceSpeechDetected = false;
-                if (speechDetected) queueVoiceTranscript(message.transcript);
+                var completedTranscript = String(message.transcript || pendingVoiceTranscriptText || "").trim();
+                if (speechDetected) queueVoiceTranscript(completedTranscript);
               } else if (message.type === "conversation.item.input_audio_transcription.failed") {
                 var failedSpeechDetected = voiceSpeechDetected;
                 voiceSpeechDetected = false;
                 if (failedSpeechDetected) {
+                  if (pendingVoiceTranscriptItem) pendingVoiceTranscriptItem.remove();
+                  pendingVoiceTranscriptItem = null;
+                  pendingVoiceTranscriptText = "";
                   setStatus("I couldn't understand that. Please try saying it again.", true);
                   queueVoiceReply("I couldn't understand that. Please try saying it again.");
                 }
@@ -491,6 +557,7 @@
             voiceButton.disabled = false;
             voiceButton.textContent = "Start voice chat";
             voiceButton.setAttribute("aria-pressed", "false");
+            setConversationMode(chatTab && chatTab.getAttribute("aria-selected") === "true" ? "chat" : "voice");
             setTextDisabled(false);
             var message = error.message || "Could not start voice chat.";
             if (token) {
@@ -509,6 +576,9 @@
         voiceCancelled = true;
         var token = voiceSessionToken;
         voiceTranscriptQueue = [];
+        if (pendingVoiceTranscriptItem) pendingVoiceTranscriptItem.remove();
+        pendingVoiceTranscriptItem = null;
+        pendingVoiceTranscriptText = "";
         voiceReplyQueue = [];
         voiceReplyActive = false;
         if (voiceReplyCompletionTimer) {
@@ -541,6 +611,9 @@
         voiceCancelled = true;
         var token = voiceSessionToken;
         voiceTranscriptQueue = [];
+        if (pendingVoiceTranscriptItem) pendingVoiceTranscriptItem.remove();
+        pendingVoiceTranscriptItem = null;
+        pendingVoiceTranscriptText = "";
         voiceReplyQueue = [];
         voiceReplyActive = false;
         if (voiceReplyCompletionTimer) {
@@ -568,6 +641,7 @@
             return endVoiceSession(token)
               .then(function () {
                 setStatus("Voice chat ended.");
+                setConversationMode(chatTab && chatTab.getAttribute("aria-selected") === "true" ? "chat" : "voice");
               })
               .catch(function () {
                 setStatus("Voice ended, but the server could not confirm session cleanup.", true);
@@ -735,6 +809,7 @@
     item.textContent = text;
     messages.appendChild(item);
     messages.scrollTop = messages.scrollHeight;
+    return item;
   }
 
   function escapeHtml(value) {
