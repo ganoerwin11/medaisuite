@@ -14,6 +14,9 @@
   document.documentElement.appendChild(host);
 
   var shadow = host.attachShadow({ mode: "closed" });
+  var loading = document.createElement("div");
+  loading.textContent = "Loading voice assistant…";
+  shadow.appendChild(loading);
   var style = document.createElement("style");
   style.textContent = [
     ":host{all:initial}.ai-widget,.ai-widget *{box-sizing:border-box;font-family:Arial,sans-serif}",
@@ -25,6 +28,7 @@
     ".ai-header strong{font-size:15px;line-height:1.3}.ai-header button{width:30px;height:30px;border:0;border-radius:8px;background:#ffffff20;color:inherit;cursor:pointer;font-size:20px}",
     ".ai-tabs{display:flex;padding:8px 10px 0;gap:6px;background:#f8f9fc;border-bottom:1px solid #e5e7eb}.ai-tab{flex:1;border:0;border-bottom:2px solid transparent;padding:8px;border-radius:8px 8px 0 0;background:transparent;color:#667085;font-size:12px;font-weight:700;cursor:pointer}.ai-tab[aria-selected=true]{color:var(--ai-primary);border-bottom-color:var(--ai-primary);background:#fff}",
     ".ai-messages{flex:1;overflow:auto;padding:14px;background:#f8f9fc}",
+    ".ai-voice-panel{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:28px 22px;text-align:center;background:linear-gradient(180deg,#f8f9fc,#fff)}.ai-voice-name{font-size:20px;font-weight:700;color:#1f2937}.ai-voice-role{font-size:12px;color:#667085}.ai-voice-orb{display:grid;place-items:center;width:88px;height:88px;border-radius:50%;background:var(--ai-primary);color:#fff;font-size:32px;box-shadow:0 0 0 14px #8b7cf61f}.ai-voice-disclosure{max-width:280px;margin:4px 0 0;font-size:11px;line-height:1.5;color:#667085}",
     ".ai-message{max-width:84%;margin:8px 0;padding:10px 12px;border-radius:13px;font-size:13px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}",
     ".ai-message.ai-live{opacity:.7;border:1px dashed #b8b3ff}",
     ".ai-message.user{margin-left:auto;background:#ecebff;color:#37336b}.ai-message.assistant{background:#fff;border:1px solid #e8ebf2;color:#3f4a5e;box-shadow:0 2px 6px #1f29370a}",
@@ -54,6 +58,7 @@
       }
 
       var config = result.body;
+      loading.remove();
       var position = config.position === "bottom-left" ? "bottom-left" : "bottom-right";
       root.innerHTML =
         '<div class="ai-widget ' + position + '">' +
@@ -65,6 +70,12 @@
           (config.voiceEnabled ? '<button class="ai-tab ai-voice-tab" type="button" role="tab" aria-selected="' + (!config.textEnabled ? "true" : "false") + '">Voice chat</button>' : "") +
         "</div>" +
         '<div class="ai-messages" role="log" aria-live="polite"><div class="ai-message assistant">' + escapeHtml(config.welcomeMessage || "How can I help?") + "</div></div>" +
+        '<section class="ai-voice-panel" hidden aria-label="Voice assistant">' +
+          '<div class="ai-voice-orb" aria-hidden="true">●</div>' +
+          '<strong class="ai-voice-name">' + escapeHtml(config.assistantName || "Virtual Assistant") + "</strong>" +
+          '<span class="ai-voice-role">Virtual assistant</span>' +
+          '<p class="ai-voice-disclosure">This call is recorded via transcription. Audio is not retained.</p>' +
+        "</section>" +
         '<p class="ai-status" role="status" aria-live="polite"></p>' +
         (config.voiceEnabled
           ? '<p class="ai-voice-note">Voice audio is not recorded. Only the conversation transcript is saved after you consent to intake.</p>'
@@ -83,6 +94,7 @@
       var openButton = root.querySelector(".ai-button");
       var closeButton = root.querySelector(".ai-close");
       var messages = root.querySelector(".ai-messages");
+      var voicePanel = root.querySelector(".ai-voice-panel");
       var status = root.querySelector(".ai-status");
       var form = root.querySelector(".ai-form");
       var input = form && form.querySelector("input");
@@ -121,7 +133,10 @@
       var pendingVoiceTranscriptItem = null;
       var pendingVoiceTranscriptText = "";
       var lastAssistantReply = config.welcomeMessage || "How can I help you today?";
-      var voiceGreeting = config.welcomeMessage || "Hello! My name is Vanessa, and I’m your Virtual Assistant. How may I assist you today?";
+      var voiceGreeting =
+        "Hi! I'm " + (config.assistantName || "your virtual assistant") +
+        ", your virtual assistant. Before we begin, I'd like to let you know that this call is recorded via transcription. How may I help you today?";
+      var voiceGreetingActive = false;
       root.style.setProperty("--ai-primary", config.primaryColor);
 
       function setConversationMode(mode) {
@@ -133,6 +148,8 @@
           voiceTab.setAttribute("aria-selected", chatMode ? "false" : "true");
         }
         if (form) form.hidden = !chatMode;
+        messages.hidden = !chatMode;
+        voicePanel.hidden = chatMode;
         if (voiceButton) voiceButton.parentElement.hidden = chatMode;
         if (voiceNote) voiceNote.hidden = chatMode;
         modeNote.hidden = !chatMode || !voiceActive && !voiceStarting;
@@ -316,8 +333,9 @@
           !voiceReplyQueue.length
         ) return;
         voiceReplyActive = true;
-        setMicrophoneEnabled(true);
         var text = voiceReplyQueue.shift();
+        voiceGreetingActive = text === voiceGreeting;
+        setMicrophoneEnabled(!voiceGreetingActive);
         voiceReplyExpectedText = text;
         voiceReplyTranscript = "";
         var assistantItems = messages.querySelectorAll(".ai-message.assistant");
@@ -343,6 +361,7 @@
         }
         if (!voiceReplyActive) return;
         voiceReplyActive = false;
+        voiceGreetingActive = false;
         if (voiceReplyItem) {
           if (!voiceReplyTranscript) voiceReplyItem.textContent = voiceReplyExpectedText;
           voiceReplyItem.classList.remove("ai-live");
@@ -481,8 +500,7 @@
               }
               if (message.type === "input_audio_buffer.speech_started") {
                 voiceSpeechDetected = true;
-                if (voiceReplyActive && voiceEvents && voiceEvents.readyState === "open") {
-                  voiceEvents.send(JSON.stringify({ type: "response.cancel" }));
+                if (voiceReplyActive && !voiceGreetingActive) {
                   completeVoiceReply();
                 }
                 pendingVoiceTranscriptText = "";
@@ -522,7 +540,12 @@
                   voiceReplyCompletionTimer = setTimeout(completeVoiceReply, 30000);
                 }
               } else if (message.type === "error") {
-                failVoice(message.error && message.error.message || "Voice chat encountered an error.");
+                var voiceError = message.error && message.error.message
+                  ? message.error.message
+                  : "Voice chat encountered an error.";
+                if (!/cancellation failed: no active response found/i.test(voiceError)) {
+                  failVoice(voiceError);
+                }
               } else if (message.type === "conversation.item.input_audio_transcription.completed") {
                 if (message.item_id && processedVoiceItems[message.item_id]) return;
                 if (message.item_id) processedVoiceItems[message.item_id] = true;
@@ -697,6 +720,7 @@
       }
     })
     .catch(function (error) {
+      loading.remove();
       root.textContent = "AI chat is unavailable. " + (error.message || "Please try again later.");
     });
 

@@ -8,6 +8,7 @@ const {
   buildRealtimeVoiceSession,
   cloneIntakeState,
   generateIntakeConsentPrompt,
+  generateVoiceChatIntro,
   normalizeSdpOffer,
 } = await import("./server.js");
 
@@ -241,6 +242,33 @@ test("AI intake consent prompts follow the assistant instructions and language",
   assert.match(request.instructions, /explicitly require a yes or no answer/i);
 });
 
+test("voice introduction uses the configured assistant name and transcription disclosure", async () => {
+  let request;
+  const provider = {
+    responses: {
+      create: async (input) => {
+        request = input;
+        return {
+          output_text:
+            "Hi! I'm Amelia, your virtual assistant. This call is recorded via transcription. How may I help you today?",
+        };
+      },
+    },
+  };
+
+  const introduction = await generateVoiceChatIntro(
+    { language: "en", instructions: "Use a warm clinical tone." },
+    "Amelia",
+    provider,
+  );
+
+  assert.match(introduction, /Amelia/);
+  assert.match(introduction, /recorded via transcription/i);
+  assert.match(request.instructions, /assistant name "Amelia"/i);
+  assert.match(request.instructions, /language code "en"/i);
+  assert.match(request.instructions, /Use a warm clinical tone/);
+});
+
 test("intake state preserves the generated consent prompt", () => {
   const state = cloneIntakeState({
     consentPrompt: "May I save a few details? Please answer yes or no.",
@@ -338,10 +366,17 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /attachShadow/);
     assert.match(source, /speakInitialVoiceReply/);
     assert.match(source, /voiceGreeting/);
+    assert.match(source, /ai-voice-panel/);
+    assert.match(source, /ai-voice-name/);
+    assert.match(source, /assistantName/);
     assert.match(source, /queueVoiceReply\(voiceGreeting\)/);
+    assert.match(source, /voiceGreetingActive/);
+    assert.match(source, /Loading voice assistant/);
     assert.match(source, /output_audio_buffer\.stopped/);
     assert.match(source, /voiceReplyQueue/);
     assert.match(source, /Please repeat your answer/);
+    assert.doesNotMatch(source, /type: "response\.cancel"/);
+    assert.match(source, /cancellation failed: no active response found/i);
     assert.match(source, /input_audio_buffer\.speech_started/);
     assert.match(source, /fromVoice: fromVoice/);
     assert.match(source, /max_output_tokens: 2048/);

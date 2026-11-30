@@ -489,18 +489,23 @@ export async function generateIntakeConsentPrompt(
   return prompt;
 }
 
-async function generateVoiceChatIntro(configuration) {
+export async function generateVoiceChatIntro(
+  configuration,
+  assistantName,
+  provider = openaiClient,
+) {
+  const name = String(assistantName || "your virtual assistant").trim();
   const fallback =
-    "Hello! My name is Vanessa, and I’m your Virtual Assistant. Before we begin, I’d like to let you know that voice chat audio is not recorded, and transcript information is saved only after your consent. How may I assist you today?";
-  if (!openaiClient) return fallback;
+    `Hi! I'm ${name}, your virtual assistant. Before we begin, I'd like to let you know that this call is recorded via transcription. How may I help you today?`;
+  if (!provider) return fallback;
 
   try {
-    const response = await openaiClient.responses.create({
+    const response = await provider.responses.create({
       model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
       instructions: [
         configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
         assistantLanguageInstruction(configuration),
-        "Create a warm voice-chat introduction. The assistant's name is Vanessa and the identity is Virtual Assistant. Clearly say that audio is not recorded and that transcript information is saved only after the caller consents. End by asking how the assistant can help. Return only the introduction.",
+        `Create the voice-chat introduction using the assistant name "${name}". Preserve this exact meaning: "Hi! I'm [Assistant Name], your virtual assistant. Before we begin, I'd like to let you know that this call is recorded via transcription. How may I help you today?" Replace [Assistant Name] with the supplied name. Return only the introduction.`,
       ].join("\n\n"),
       input: "Create the initial voice-chat introduction.",
       max_output_tokens: 160,
@@ -856,6 +861,7 @@ app.get("/api/public/widgets/:widgetId", async (req, res) => {
     publicId: widget.publicId,
     name: plain.name,
     title: plain.title,
+    assistantName: assistant?.name || plain.title || "Virtual Assistant",
     welcomeMessage: plain.welcomeMessage,
     primaryColor: plain.primaryColor,
     secondaryColor: plain.secondaryColor,
@@ -932,7 +938,10 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     publicSessionId,
     intakeEnabled: intakeState.active,
-    voiceGreeting: await generateVoiceChatIntro(assistant?.configuration),
+    voiceGreeting: await generateVoiceChatIntro(
+      assistant?.configuration,
+      assistant?.name,
+    ),
     firstPrompt: intakeState.active
       ? await translateReply(
           await intakePrompt(intakeState),
