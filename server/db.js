@@ -341,6 +341,18 @@ export const VoiceSession = sequelize.define(
   { tableName: "voice_sessions" },
 );
 
+export const VoiceRecording = sequelize.define(
+  "VoiceRecording",
+  {
+    voiceSessionId: { type: DataTypes.INTEGER, allowNull: false, unique: true },
+    mimeType: { type: DataTypes.STRING(80), allowNull: false },
+    fileName: { type: DataTypes.STRING(160), allowNull: false },
+    durationSeconds: { type: DataTypes.INTEGER, allowNull: true },
+    data: { type: DataTypes.BLOB("long"), allowNull: false },
+  },
+  { tableName: "voice_recordings" },
+);
+
 export const UsageLog = sequelize.define(
   "UsageLog",
   {
@@ -404,6 +416,8 @@ Conversation.hasMany(Message, { foreignKey: "conversationId", as: "messages", on
 Message.belongsTo(Conversation, { foreignKey: "conversationId", as: "conversation" });
 Conversation.hasMany(VoiceSession, { foreignKey: "conversationId", as: "voiceSessions", onDelete: "CASCADE" });
 VoiceSession.belongsTo(Conversation, { foreignKey: "conversationId", as: "conversation" });
+VoiceSession.hasOne(VoiceRecording, { foreignKey: "voiceSessionId", as: "recording", onDelete: "CASCADE" });
+VoiceRecording.belongsTo(VoiceSession, { foreignKey: "voiceSessionId", as: "voiceSession" });
 Assistant.hasMany(UsageLog, { foreignKey: "assistantId", as: "usageLogs", onDelete: "SET NULL" });
 UsageLog.belongsTo(Assistant, { foreignKey: "assistantId", as: "assistant" });
 Widget.hasMany(UsageLog, { foreignKey: "widgetId", as: "usageLogs", onDelete: "SET NULL" });

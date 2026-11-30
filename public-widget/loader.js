@@ -59,7 +59,13 @@
         '<header class="ai-header" style="background:' + config.primaryColor + '"><strong>' + escapeHtml(config.title) + '</strong><button class="ai-close" type="button" aria-label="Close chat">×</button></header>' +
         '<div class="ai-messages" role="log" aria-live="polite"><div class="ai-message assistant">' + escapeHtml(config.welcomeMessage || "How can I help?") + "</div></div>" +
         '<p class="ai-status" role="status" aria-live="polite"></p>' +
-        (config.voiceEnabled ? '<p class="ai-voice-note">Voice chat can also be used for intake. Details are saved only after you consent and confirm.</p>' : "") +
+        (config.voiceEnabled
+          ? '<p class="ai-voice-note">' +
+            (config.recordingEnabled
+              ? "Voice chat is recorded only after you consent. The recording and transcript are available to the care team."
+              : "Voice chat can also be used for intake. Details are saved only after you consent and confirm.") +
+            "</p>"
+          : "") +
         (config.textEnabled
           ? '<form class="ai-form"><input aria-label="Message" maxlength="4000" placeholder="Type a message..." required><button type="submit" style="background:' + config.primaryColor + '">Send</button></form>'
           : "") +
@@ -84,6 +90,11 @@
       var voicePeer = null;
       var voiceEvents = null;
       var microphoneStream = null;
+      var voiceRecorder = null;
+      var voiceRecordingContext = null;
+      var voiceRecordingChunks = [];
+      var voiceRecordingStartedAt = 0;
+      var voiceRecordingConsent = false;
       var voiceSessionToken = "";
       var voiceStarting = false;
       var voiceActive = false;
@@ -322,6 +333,21 @@
       }
 
       function startVoice() {
+        if (config.recordingEnabled) {
+          if (!window.MediaRecorder) {
+            setStatus("This browser cannot record voice chat. Use a supported browser or disable recordings.", true);
+            return;
+          }
+          voiceRecordingConsent = window.confirm(
+            "This voice chat will be recorded and stored securely with its transcript. Continue and consent to recording?"
+          );
+          if (!voiceRecordingConsent) {
+            setStatus("Voice chat was not started because recording consent was not given.");
+            return;
+          }
+        } else {
+          voiceRecordingConsent = false;
+        }
         voiceStarting = true;
         voiceCancelled = false;
         voiceSessionReady = false;
@@ -365,6 +391,7 @@
             voicePeer = new RTCPeerConnection();
             voicePeer.addEventListener("track", function (event) {
               remoteAudio.srcObject = event.streams[0];
+              startMixedVoiceRecording(event.streams[0]);
               remoteAudio.play().catch(function () {
                 setStatus("Voice is connected. Tap the page to enable audio playback.");
               });
@@ -488,8 +515,6 @@
           clearTimeout(voiceReplyCompletionTimer);
           voiceReplyCompletionTimer = null;
         }
-        releaseVoiceResources();
-        voiceSessionToken = "";
         voiceStarting = false;
         voiceActive = false;
         voiceButton.disabled = false;
@@ -497,11 +522,19 @@
         voiceButton.setAttribute("aria-pressed", "false");
         setTextDisabled(false);
         setStatus(message, true);
-        if (token) {
-          endVoiceSession(token).catch(function () {
-            setStatus(message + " The server could not confirm session cleanup.", true);
+        finishMixedVoiceRecording(token)
+          .catch(function (error) {
+            setStatus(message + " " + (error.message || "The recording could not be saved."), true);
+          })
+          .then(function () {
+            releaseVoiceResources();
+            voiceSessionToken = "";
+            if (token) {
+              endVoiceSession(token).catch(function () {
+                setStatus(message + " The server could not confirm session cleanup.", true);
+              });
+            }
           });
-        }
       }
 
       function stopVoice() {
@@ -514,25 +547,112 @@
           clearTimeout(voiceReplyCompletionTimer);
           voiceReplyCompletionTimer = null;
         }
-        releaseVoiceResources();
-        voiceSessionToken = "";
         voiceStarting = false;
         voiceActive = false;
         voiceButton.disabled = false;
         voiceButton.textContent = "Start voice chat";
         voiceButton.setAttribute("aria-pressed", "false");
         setTextDisabled(false);
-        if (!token) {
-          setStatus("Voice chat ended.");
-          return;
-        }
-        endVoiceSession(token)
-          .then(function () {
-            setStatus("Voice chat ended.");
+        setStatus(config.recordingEnabled ? "Saving recording and ending voice chat..." : "Ending voice chat...");
+        finishMixedVoiceRecording(token)
+          .catch(function (error) {
+            setStatus(error.message || "The voice recording could not be saved.", true);
           })
-          .catch(function () {
-            setStatus("Voice ended, but the server could not confirm session cleanup.", true);
+          .then(function () {
+            releaseVoiceResources();
+            voiceSessionToken = "";
+            if (!token) {
+              setStatus("Voice chat ended.");
+              return;
+            }
+            return endVoiceSession(token)
+              .then(function () {
+                setStatus("Voice chat ended.");
+              })
+              .catch(function () {
+                setStatus("Voice ended, but the server could not confirm session cleanup.", true);
+              });
           });
+      }
+
+      function startMixedVoiceRecording(remoteStream) {
+        if (
+          !config.recordingEnabled ||
+          !voiceRecordingConsent ||
+          voiceRecorder ||
+          !microphoneStream ||
+          !remoteStream
+        ) return;
+        var AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        voiceRecordingContext = new AudioContext();
+        var destination = voiceRecordingContext.createMediaStreamDestination();
+        voiceRecordingContext.createMediaStreamSource(microphoneStream).connect(destination);
+        voiceRecordingContext.createMediaStreamSource(remoteStream).connect(destination);
+        var preferredType = [
+          "audio/webm;codecs=opus",
+          "audio/ogg;codecs=opus",
+          "audio/webm",
+          "audio/mp4",
+        ].find(function (type) {
+          return MediaRecorder.isTypeSupported(type);
+        });
+        voiceRecorder = new MediaRecorder(
+          destination.stream,
+          preferredType ? { mimeType: preferredType } : undefined
+        );
+        voiceRecordingChunks = [];
+        voiceRecordingStartedAt = Date.now();
+        voiceRecorder.addEventListener("dataavailable", function (event) {
+          if (event.data && event.data.size) voiceRecordingChunks.push(event.data);
+        });
+        voiceRecorder.start(1000);
+      }
+
+      function finishMixedVoiceRecording(token) {
+        if (!voiceRecorder || voiceRecorder.state === "inactive") return Promise.resolve();
+        return new Promise(function (resolve, reject) {
+          voiceRecorder.addEventListener("stop", function () {
+            var mimeType = voiceRecorder.mimeType || "audio/webm";
+            var blob = new Blob(voiceRecordingChunks, { type: mimeType });
+            var durationSeconds = Math.max(
+              0,
+              Math.round((Date.now() - voiceRecordingStartedAt) / 1000)
+            );
+            if (voiceRecordingContext) {
+              voiceRecordingContext.close().catch(function () {});
+              voiceRecordingContext = null;
+            }
+            voiceRecorder = null;
+            voiceRecordingChunks = [];
+            if (!blob.size || !token) {
+              resolve();
+              return;
+            }
+            fetch(
+              baseUrl + "/api/public/widgets/" + encodeURIComponent(widgetId) + "/voice/recording",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": mimeType,
+                  "X-Widget-Session": token,
+                  "X-Recording-Consent": "true",
+                  "X-Recording-Duration": String(durationSeconds),
+                },
+                body: blob,
+              }
+            )
+              .then(readResponse)
+              .then(function (result) {
+                if (!result.response.ok) {
+                  throw new Error(result.body.message || "The voice recording could not be saved.");
+                }
+                resolve();
+              })
+              .catch(reject);
+          }, { once: true });
+          voiceRecorder.stop();
+        });
       }
 
       function releaseVoiceResources() {

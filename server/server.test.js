@@ -267,6 +267,16 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /fromVoice: fromVoice/);
     assert.match(source, /max_output_tokens: 2048/);
     assert.match(source, /setTimeout\(completeVoiceReply, 30000\)/);
+    assert.match(source, /startMixedVoiceRecording/);
+    assert.match(source, /X-Recording-Consent/);
+    assert.match(source, /recording consent was not given/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
+  });
+});
+
+test("recording playback requires an authenticated dashboard session", async () => {
+  await withServer(async (port) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/voice/recordings/1`);
+    assert.equal(response.status, 401);
   });
 });

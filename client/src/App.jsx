@@ -347,6 +347,16 @@ function Dashboard() {
     }
 
     loadDashboardData();
+    const refreshCalls = window.setInterval(async () => {
+      try {
+        const response = await apiFetch("/api/calls");
+        if (!response.ok) return;
+        setCalls(await response.json());
+      } catch {
+        // The next refresh retries without interrupting the dashboard.
+      }
+    }, 15000);
+    return () => window.clearInterval(refreshCalls);
   }, []);
 
   useEffect(() => {
@@ -1953,9 +1963,7 @@ function Receptionist({
                   <td>{call.duration}</td>
                   <td>
                     {call.recordingUrl ? (
-                      <a href={call.recordingUrl} target="_blank" rel="noreferrer">
-                        Listen
-                      </a>
+                      <RecordingControl url={call.recordingUrl} />
                     ) : (
                       "Not stored"
                     )}
@@ -1979,6 +1987,9 @@ function Receptionist({
         <div className="call-detail" aria-live="polite">
           <div>
             <h3>{selectedCall.title}</h3>
+            {selectedCall.recordingUrl && (
+              <AuthenticatedAudio url={selectedCall.recordingUrl} />
+            )}
             {selectedCall.lines.map(([speaker, text], index) => (
               <p
                 className="transcript-line"
@@ -1996,6 +2007,52 @@ function Receptionist({
       </section>
     </div>
   );
+}
+
+function useRecordingUrl(url) {
+  const { apiFetch } = useAuth();
+  const [audioUrl, setAudioUrl] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    let objectUrl = "";
+    setAudioUrl("");
+    setError("");
+    if (!url?.startsWith("/api/")) {
+      setAudioUrl(url || "");
+      return undefined;
+    }
+    apiFetch(url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load recording.");
+        const blob = await response.blob();
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setAudioUrl(objectUrl);
+      })
+      .catch((loadError) => {
+        if (active) setError(loadError.message);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, apiFetch]);
+  return { audioUrl, error };
+}
+
+function RecordingControl({ url }) {
+  const { audioUrl, error } = useRecordingUrl(url);
+  if (error) return <span title={error}>Unavailable</span>;
+  if (!audioUrl) return <span>Loading…</span>;
+  return <a href={audioUrl} target="_blank" rel="noreferrer">Listen</a>;
+}
+
+function AuthenticatedAudio({ url }) {
+  const { audioUrl, error } = useRecordingUrl(url);
+  if (error) return <p className="transcript-line">{error}</p>;
+  if (!audioUrl) return <p className="transcript-line">Loading recording…</p>;
+  return <audio className="call-recording-player" controls preload="metadata" src={audioUrl} />;
 }
 
 function VoiceMetric({ label, value, note }) {
