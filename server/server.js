@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { DEFAULT_VMA_INSTRUCTIONS } from "./vmaScript.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -70,8 +71,10 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
   return {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
-    instructions:
-      "Do not respond automatically. The application transcribes each user turn, handles intake consent and saves answers, then sends the exact reply for you to speak. When asked to respond, speak only the supplied text without adding or changing anything.",
+    instructions: [
+      configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+      "For this managed conversation, do not respond automatically. The application handles each user turn, intake consent, questionnaire state, and persistence. When asked to respond, speak only the supplied text without adding or changing any words.",
+    ].join("\n\n"),
     audio: {
       input: {
         transcription: {
@@ -527,6 +530,10 @@ app.get("/api/assistants", requireAuth, requireRole("admin"), async (_req, res) 
     order: [["createdAt", "DESC"]],
   });
   res.json(assistants);
+});
+
+app.get("/api/assistants/default-instructions", requireAuth, requireRole("admin"), (_req, res) => {
+  res.json({ instructions: DEFAULT_VMA_INSTRUCTIONS });
 });
 
 app.post("/api/assistants", requireAuth, requireRole("admin"), async (req, res) => {
@@ -1053,7 +1060,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     return res.status(503).json({ message: "OpenAI is not configured on the server." });
   }
   const instructions = [
-    configuration?.instructions || "",
+    configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
     configuration?.knowledgeBase ? `Knowledge base:\n${configuration.knowledgeBase}` : "",
     fromVoice
       ? "Reply in the same language as the user's current message. Interpret the message naturally and translate your response when needed."

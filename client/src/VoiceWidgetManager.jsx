@@ -37,11 +37,12 @@ export function VoiceWidgetManager({ onToast }) {
     setLoading(true);
     setLoadError("");
     try {
-      const [assistantResponse, widgetResponse] = await Promise.all([
+      const [assistantResponse, widgetResponse, defaultInstructionsResponse] = await Promise.all([
         apiFetch("/api/assistants"),
         apiFetch("/api/widgets"),
+        apiFetch("/api/assistants/default-instructions"),
       ]);
-      const failedResponse = [assistantResponse, widgetResponse].find(
+      const failedResponse = [assistantResponse, widgetResponse, defaultInstructionsResponse].find(
         (response) => !response.ok,
       );
       if (failedResponse) {
@@ -54,6 +55,8 @@ export function VoiceWidgetManager({ onToast }) {
 
       setAssistants(await assistantResponse.json());
       setWidgets(await widgetResponse.json());
+      const defaults = await defaultInstructionsResponse.json();
+      setInstructions((current) => current || defaults.instructions || "");
     } catch (error) {
       setLoadError(error.message || "Could not load assistants and widgets.");
     } finally {
@@ -77,7 +80,9 @@ export function VoiceWidgetManager({ onToast }) {
     const body = await response.json();
     if (!response.ok) return onToast(body.message || "Could not create assistant.");
     setAssistantName("");
-    setInstructions("");
+    const defaultResponse = await apiFetch("/api/assistants/default-instructions");
+    const defaults = defaultResponse.ok ? await defaultResponse.json() : {};
+    setInstructions(defaults.instructions || "");
     setSelectedAssistantId(String(body.id));
     onToast("Assistant created.");
     await load();

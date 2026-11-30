@@ -187,6 +187,22 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.match(session.audio.input.transcription.prompt, /do not translate/i);
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
   assert.deepEqual(session.output_modalities, ["audio"]);
+  assert.match(session.instructions, /AI Virtual Medical Assistant/i);
+  assert.match(session.instructions, /managed conversation/i);
+});
+
+test("default VMA instructions are available to the assistant editor", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(
+      `http://127.0.0.1:${port}/api/assistants/default-instructions`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.match(body.instructions, /AI Virtual Medical Assistant/i);
+    assert.match(body.instructions, /Never approve, prescribe/i);
+  });
 });
 
 test("receptionist question configuration endpoint returns and accepts the configured prompts", async () => {
@@ -272,6 +288,9 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /recording consent was not given/);
     assert.match(source, /conversation\.item\.input_audio_transcription\.delta/);
     assert.match(source, /pendingVoiceTranscriptItem/);
+    assert.match(source, /response\.output_audio_transcript\.delta/);
+    assert.match(source, /voiceReplyTranscript/);
+    assert.match(source, /if \(!fromVoice\) appendMessage\(messages, "assistant"/);
     assert.match(source, /ai-chat-tab/);
     assert.match(source, /ai-voice-tab/);
     assert.match(source, /setConversationMode/);

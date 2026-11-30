@@ -120,6 +120,9 @@
       var voiceReplyActive = false;
       var voiceReplyQueue = [];
       var voiceReplyCompletionTimer = null;
+      var voiceReplyItem = null;
+      var voiceReplyExpectedText = "";
+      var voiceReplyTranscript = "";
       var sending = false;
       var processingVoiceTranscript = false;
       var voiceTranscriptQueue = [];
@@ -244,7 +247,7 @@
                 throw new Error(result.body.message || "Could not send message.");
               }
               lastAssistantReply = result.body.message || "I couldn't generate a reply. Please try again.";
-              appendMessage(messages, "assistant", lastAssistantReply);
+              if (!fromVoice) appendMessage(messages, "assistant", lastAssistantReply);
               setStatus("");
               return lastAssistantReply;
             })
@@ -322,6 +325,14 @@
         voiceReplyActive = true;
         setMicrophoneEnabled(false);
         var text = voiceReplyQueue.shift();
+        voiceReplyExpectedText = text;
+        voiceReplyTranscript = "";
+        var assistantItems = messages.querySelectorAll(".ai-message.assistant");
+        var latestAssistantItem = assistantItems.length ? assistantItems[assistantItems.length - 1] : null;
+        voiceReplyItem = latestAssistantItem && latestAssistantItem.textContent === text
+          ? latestAssistantItem
+          : appendMessage(messages, "assistant", "Speaking…");
+        voiceReplyItem.classList.add("ai-live");
         voiceEvents.send(JSON.stringify({
             type: "response.create",
             response: {
@@ -339,6 +350,13 @@
         }
         if (!voiceReplyActive) return;
         voiceReplyActive = false;
+        if (voiceReplyItem) {
+          if (!voiceReplyTranscript) voiceReplyItem.textContent = voiceReplyExpectedText;
+          voiceReplyItem.classList.remove("ai-live");
+        }
+        voiceReplyItem = null;
+        voiceReplyExpectedText = "";
+        voiceReplyTranscript = "";
         if (voiceReplyQueue.length) {
           processVoiceReplyQueue();
         } else {
@@ -496,6 +514,26 @@
                 pendingVoiceTranscriptText += String(message.delta || message.transcript || "");
                 pendingVoiceTranscriptItem.textContent = pendingVoiceTranscriptText || "Listening…";
                 messages.scrollTop = messages.scrollHeight;
+              } else if (
+                voiceReplyActive &&
+                (
+                  message.type === "response.output_audio_transcript.delta" ||
+                  message.type === "response.audio_transcript.delta"
+                )
+              ) {
+                voiceReplyTranscript += String(message.delta || "");
+                if (voiceReplyItem) voiceReplyItem.textContent = voiceReplyTranscript;
+                messages.scrollTop = messages.scrollHeight;
+              } else if (
+                voiceReplyActive &&
+                (
+                  message.type === "response.output_audio_transcript.done" ||
+                  message.type === "response.audio_transcript.done"
+                )
+              ) {
+                voiceReplyTranscript = String(message.transcript || voiceReplyTranscript || voiceReplyExpectedText);
+                if (voiceReplyItem) voiceReplyItem.textContent = voiceReplyTranscript;
+                messages.scrollTop = messages.scrollHeight;
               } else if (message.type === "output_audio_buffer.stopped") {
                 completeVoiceReply();
               } else if (message.type === "response.done") {
@@ -581,6 +619,9 @@
         pendingVoiceTranscriptText = "";
         voiceReplyQueue = [];
         voiceReplyActive = false;
+        voiceReplyItem = null;
+        voiceReplyExpectedText = "";
+        voiceReplyTranscript = "";
         if (voiceReplyCompletionTimer) {
           clearTimeout(voiceReplyCompletionTimer);
           voiceReplyCompletionTimer = null;
@@ -616,6 +657,9 @@
         pendingVoiceTranscriptText = "";
         voiceReplyQueue = [];
         voiceReplyActive = false;
+        voiceReplyItem = null;
+        voiceReplyExpectedText = "";
+        voiceReplyTranscript = "";
         if (voiceReplyCompletionTimer) {
           clearTimeout(voiceReplyCompletionTimer);
           voiceReplyCompletionTimer = null;
