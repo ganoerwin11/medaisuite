@@ -942,6 +942,17 @@
     .assistant-row-icon svg,
     .assistant-widget-name svg { width: 13px; height: 13px; }
     .assistant-model { color: #7f8ba0; font-size: 8px; }
+    .assistant-language {
+      min-width: 92px;
+      padding: 5px 24px 5px 8px;
+      border: 1px solid rgba(218,224,236,.85);
+      border-radius: 7px;
+      color: #637087;
+      background: rgba(255,255,255,.8);
+      font: inherit;
+      font-size: 8px;
+      cursor: pointer;
+    }
     .assistant-status { display: inline-flex; align-items: center; gap: 5px; color: #909bae; font-size: 8px; font-weight: 650; }
     .assistant-status::before { width: 6px; height: 6px; border-radius: 50%; background: #aab3c1; content: ""; }
     .assistant-status.is-active { color: #2e9d76; }
@@ -1007,6 +1018,7 @@
     body.dark-mode .assistant-loading { border-color: rgba(209,219,242,.1); background: rgba(35,44,66,.68); }
     body.dark-mode .assistant-field input,
     body.dark-mode .assistant-field select,
+    body.dark-mode .assistant-language,
     body.dark-mode .assistant-field textarea,
     body.dark-mode .assistant-embed textarea { border-color: rgba(209,219,242,.12); color: #c1cadd; background: rgba(255,255,255,.055); }
     body.dark-mode .assistant-checkbox strong,

@@ -2,12 +2,29 @@ import { useEffect, useState } from "react";
 import { Bot, Check, Code2, Globe2, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { useAuth } from "./auth/AuthContext.jsx";
 
+const LANGUAGE_OPTIONS = [
+  ["en", "English"],
+  ["es", "Spanish"],
+  ["fil", "Filipino"],
+  ["fr", "French"],
+  ["de", "German"],
+  ["it", "Italian"],
+  ["pt", "Portuguese"],
+  ["zh", "Chinese"],
+  ["ja", "Japanese"],
+  ["ko", "Korean"],
+  ["hi", "Hindi"],
+  ["ar", "Arabic"],
+  ["vi", "Vietnamese"],
+];
+
 export function VoiceWidgetManager({ onToast }) {
   const { apiFetch } = useAuth();
   const [assistants, setAssistants] = useState([]);
   const [widgets, setWidgets] = useState([]);
   const [assistantName, setAssistantName] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [language, setLanguage] = useState("en");
   const [selectedAssistantId, setSelectedAssistantId] = useState("");
   const [widgetName, setWidgetName] = useState("");
   const [domains, setDomains] = useState("");
@@ -54,7 +71,7 @@ export function VoiceWidgetManager({ onToast }) {
       body: JSON.stringify({
         name: assistantName,
         description: "",
-        configuration: { instructions, welcomeMessage: "How can I help you today?", intakeEnabled },
+        configuration: { instructions, welcomeMessage: "How can I help you today?", intakeEnabled, language },
       }),
     });
     const body = await response.json();
@@ -100,6 +117,31 @@ export function VoiceWidgetManager({ onToast }) {
       body: JSON.stringify({ active: !widget.active }),
     });
     await load();
+  }
+
+  async function updateAssistantLanguage(assistant, nextLanguage) {
+    setAssistants((current) =>
+      current.map((item) =>
+        item.id === assistant.id
+          ? {
+              ...item,
+              configuration: { ...item.configuration, language: nextLanguage },
+            }
+          : item,
+      ),
+    );
+    const response = await apiFetch(`/api/assistants/${assistant.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ configuration: { language: nextLanguage } }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      onToast(body.message || "Could not update the assistant language.");
+      await load();
+      return;
+    }
+    onToast(`Assistant language changed to ${LANGUAGE_OPTIONS.find(([code]) => code === nextLanguage)?.[1] || nextLanguage}.`);
   }
 
   if (loading) {
@@ -169,6 +211,13 @@ export function VoiceWidgetManager({ onToast }) {
               <input value={assistantName} onChange={(event) => setAssistantName(event.target.value)} placeholder="e.g. Clinic Concierge" required />
             </label>
             <label className="assistant-field">
+              <span>Language</span>
+              <select value={language} onChange={(event) => setLanguage(event.target.value)}>
+                {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+              </select>
+              <small>Used for voice listening and speech.</small>
+            </label>
+            <label className="assistant-field">
               <span>Instructions <small>Optional</small></span>
               <textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Describe how your assistant should respond..." rows={4} />
             </label>
@@ -225,7 +274,7 @@ export function VoiceWidgetManager({ onToast }) {
         ) : (
           <div className="assistant-table-wrap">
             <table className="assistant-table">
-              <thead><tr><th>Assistant</th><th>Model</th><th>Status</th></tr></thead>
+              <thead><tr><th>Assistant</th><th>Model</th><th>Language</th><th>Status</th></tr></thead>
               <tbody>{assistants.map((assistant) => (
                 <tr key={assistant.id} className={String(assistant.id) === selectedAssistantId ? "is-selected" : ""}>
                   <td>
@@ -235,6 +284,16 @@ export function VoiceWidgetManager({ onToast }) {
                     </button>
                   </td>
                   <td><span className="assistant-model">{assistant.configuration?.model || "gpt-4o-mini"}</span></td>
+                  <td>
+                    <select
+                      className="assistant-language"
+                      aria-label={`Language for ${assistant.name}`}
+                      value={assistant.configuration?.language || "en"}
+                      onChange={(event) => updateAssistantLanguage(assistant, event.target.value)}
+                    >
+                      {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                    </select>
+                  </td>
                   <td><span className={`assistant-status${assistant.active ? " is-active" : ""}`}>{assistant.active ? "Active" : "Inactive"}</span></td>
                 </tr>
               ))}</tbody>

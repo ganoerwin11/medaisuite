@@ -466,6 +466,18 @@ const assistantConfigurationFields = [
   "usageLimit",
   "intakeEnabled",
 ];
+const ASSISTANT_LANGUAGES = new Set([
+  "en", "es", "fil", "fr", "de", "it", "pt", "zh", "ja", "ko", "hi", "ar", "vi",
+]);
+
+function validateAssistantConfiguration(configuration) {
+  if (
+    configuration?.language !== undefined &&
+    !ASSISTANT_LANGUAGES.has(String(configuration.language).trim().toLowerCase())
+  ) {
+    throw Object.assign(new Error("Unsupported assistant language."), { status: 400 });
+  }
+}
 
 app.get("/api/assistants", requireAuth, requireRole("admin"), async (_req, res) => {
   if (!requireDatabase(res)) return;
@@ -478,6 +490,11 @@ app.get("/api/assistants", requireAuth, requireRole("admin"), async (_req, res) 
 
 app.post("/api/assistants", requireAuth, requireRole("admin"), async (req, res) => {
   if (!requireDatabase(res)) return;
+  try {
+    validateAssistantConfiguration(req.body?.configuration);
+  } catch (error) {
+    return res.status(error.status || 400).json({ message: error.message });
+  }
   const name = String(req.body?.name || "").trim();
   if (!name || name.length > 120) {
     return res.status(400).json({ message: "Assistant name is required." });
@@ -530,6 +547,7 @@ app.patch("/api/assistants/:id", requireAuth, requireRole("admin"), async (req, 
       await assistant.update(assistantFields, { transaction });
 
       if (req.body?.configuration) {
+        validateAssistantConfiguration(req.body.configuration);
         const configuration = await AssistantConfiguration.findOne({ where: { assistantId: assistant.id }, transaction });
         const updates = Object.fromEntries(
           assistantConfigurationFields
