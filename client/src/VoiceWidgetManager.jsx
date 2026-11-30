@@ -215,7 +215,7 @@ export function VoiceWidgetManager({ onToast }) {
               <select value={language} onChange={(event) => setLanguage(event.target.value)}>
                 {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
               </select>
-              <small>Used for voice listening and speech.</small>
+              <small>Initial assistant language; voice chat detects each caller's language automatically.</small>
             </label>
             <label className="assistant-field">
               <span>Instructions <small>Optional</small></span>

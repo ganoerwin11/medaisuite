@@ -66,10 +66,6 @@ const openaiClient = process.env.OPENAI_API_KEY
   : null;
 
 function buildRealtimeVoiceSession(configuration, env = process.env) {
-  const language = String(configuration?.language || "en")
-    .trim()
-    .toLowerCase()
-    .split(/[-_]/)[0];
   return {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
@@ -79,15 +75,14 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
       input: {
         transcription: {
           model: "gpt-4o-mini-transcribe",
-          language: /^[a-z]{2,3}$/.test(language) ? language : "en",
           prompt:
-            "Transcribe only the caller's clear speech in the configured language. Do not translate, guess missing words, or switch languages. Preserve names, numbers, and spelling as spoken. Return an empty transcript when speech is uncertain, incomplete, silence, or background noise.",
+            "Transcribe the caller exactly in the language they are speaking. Automatically detect and preserve language switches, names, numbers, spelling, and punctuation. Do not translate or guess missing words. Return an empty transcript for silence or background noise.",
         },
         turn_detection: {
           type: "server_vad",
-          threshold: 0.5,
-          prefix_padding_ms: 300,
-          silence_duration_ms: 900,
+          threshold: 0.45,
+          prefix_padding_ms: 500,
+          silence_duration_ms: 1800,
           create_response: false,
           interrupt_response: false,
         },
@@ -96,6 +91,51 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
     },
     output_modalities: ["audio"],
   };
+}
+
+async function translateReply(text, language, configuration) {
+  const targetLanguage = String(language || "en").trim();
+  const source = String(text || "").trim();
+  if (!source || targetLanguage === "en" || !openaiClient) return source;
+  const response = await openaiClient.responses.create({
+    model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
+    instructions:
+      `Translate the input faithfully into language code "${targetLanguage}". ` +
+      "Preserve names, numbers, medical terms, and meaning. Return only the translation, with no explanation.",
+    input: source,
+    max_output_tokens: 2000,
+    temperature: 0,
+  });
+  const translated = String(response.output_text || "").trim();
+  if (!translated) throw new Error("The language translation service returned an empty reply.");
+  return translated;
+}
+
+async function normalizeVoiceIntake(text, configuration) {
+  if (!openaiClient) return { content: text, language: configuration?.language || "en" };
+  const response = await openaiClient.responses.create({
+    model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
+    instructions:
+      "Detect the language of the user's message and translate it faithfully into English for an intake form. " +
+      "Preserve names, numbers, addresses, dates, spelling, and yes/no meaning. Return only valid JSON with " +
+      'the shape {"content":"English text","language":"ISO 639-1 language code"}.',
+    input: text,
+    max_output_tokens: 500,
+    temperature: 0,
+  });
+  const raw = String(response.output_text || "").trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+  } catch {
+    throw new Error("The language translation service returned an invalid result.");
+  }
+  const content = String(parsed.content || "").trim();
+  const language = String(parsed.language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  if (!content || !/^[a-z]{2,3}$/.test(language)) {
+    throw new Error("The language translation service returned an incomplete result.");
+  }
+  return { content, language };
 }
 
 function toE164(value) {
@@ -805,7 +845,13 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     publicSessionId,
     intakeEnabled: intakeState.active,
-    firstPrompt: intakeState.active ? await intakePrompt(intakeState) : null,
+    firstPrompt: intakeState.active
+      ? await translateReply(
+          await intakePrompt(intakeState),
+          assistant?.configuration?.language,
+          assistant?.configuration,
+        )
+      : null,
   });
 });
 
@@ -840,10 +886,15 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   }
   const content = String(req.body?.content || "").trim();
   const idempotencyKey = String(req.body?.idempotencyKey || "").trim();
+  const fromVoice = req.body?.fromVoice === true;
   if (!content || content.length > 4000) {
     return res.status(400).json({ message: "Message content must be between 1 and 4000 characters." });
   }
   const conversation = voiceSession.conversation;
+  const assistant = await Assistant.findByPk(widget.assistantId, {
+    include: [{ model: AssistantConfiguration, as: "configuration" }],
+  });
+  const configuration = assistant?.configuration;
   if (idempotencyKey) {
     const existingUserMessage = await Message.findOne({
       where: { conversationId: conversation.id, role: "user", idempotencyKey },
@@ -869,10 +920,28 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
 
   if (conversation.intakeState?.active) {
     const state = cloneIntakeState(conversation.intakeState);
+    let shouldSaveQuestionnaire = false;
+    let intakeContent = content;
+    if (fromVoice && openaiClient) {
+      try {
+        const normalized = await normalizeVoiceIntake(content, configuration);
+        intakeContent = normalized.content;
+        state.callerLanguage = normalized.language;
+      } catch (error) {
+        await ApiLog.create({
+          provider: "openai",
+          endpoint: "responses.translate_intake",
+          statusCode: 502,
+          latencyMs: 0,
+          error: error.message,
+        });
+        return res.status(502).json({ message: "I could not translate that answer. Please try again." });
+      }
+    }
     let reply;
 
     if (state.pendingCode === "consent") {
-      const consent = parseYesNo(content);
+      const consent = parseYesNo(intakeContent);
       if (!consent) {
         reply = "Please answer yes or no. " + await intakePrompt(state);
       } else if (consent === "no") {
@@ -886,34 +955,13 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
         reply = await intakePrompt(state);
       }
     } else if (state.pendingCode === "recap") {
-      const confirmed = parseYesNo(content);
+      const confirmed = parseYesNo(intakeContent);
       if (!confirmed) {
         reply = "Please answer yes or no. " + await intakePrompt(state);
       } else {
         state.confirmed = confirmed === "yes";
         state.completed = true;
-        if (state.confirmed && pgReady) {
-          try {
-            await saveQuestionnaire({
-              callId: null,
-              from: state.answers.A05?.text || "",
-              dataConsent: true,
-              confirmed: true,
-              answers: state.answers,
-              source: "ai_widget",
-              extraNotes: "Collected through the embeddable AI voice/text intake widget.",
-              custom: [],
-              skipped: state.skipped,
-            });
-          } catch (error) {
-            await SecurityLog.create({
-              eventType: "intake_save_failed",
-              severity: "error",
-              origin,
-              details: { widgetId: widget.id, error: error.message },
-            });
-          }
-        }
+        shouldSaveQuestionnaire = state.confirmed && pgReady;
         reply = state.confirmed
           ? "Thank you. Your intake has been completed and submitted to the care team for review."
           : "Thank you. Your information needs review by the care team before it is finalized.";
@@ -923,7 +971,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
         ? state.questions
         : await readQuestions();
       const question = questions.find((item) => item.code === state.pendingCode);
-      const answer = question ? await normalizeDbAnswer(question, content) : null;
+      const answer = question ? await normalizeDbAnswer(question, intakeContent) : null;
       if (!answer) {
         state.retries = Number(state.retries || 0) + 1;
         if (state.retries > 2) {
@@ -943,6 +991,41 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
       }
     }
 
+    try {
+      reply = await translateReply(reply, state.callerLanguage || configuration?.language, configuration);
+    } catch (error) {
+      await ApiLog.create({
+        provider: "openai",
+        endpoint: "responses.translate_reply",
+        statusCode: 502,
+        latencyMs: 0,
+        error: error.message,
+      });
+      return res.status(502).json({ message: "I could not translate my reply. Please try again." });
+    }
+    if (shouldSaveQuestionnaire) {
+      try {
+        await saveQuestionnaire({
+          callId: null,
+          from: state.answers.A05?.text || "",
+          dataConsent: true,
+          confirmed: true,
+          answers: state.answers,
+          source: "ai_widget",
+          extraNotes: "Collected through the embeddable AI voice/text intake widget.",
+          custom: [],
+          skipped: state.skipped,
+        });
+      } catch (error) {
+        await SecurityLog.create({
+          eventType: "intake_save_failed",
+          severity: "error",
+          origin,
+          details: { widgetId: widget.id, error: error.message },
+        });
+        return res.status(500).json({ message: "The intake could not be saved. Please try again." });
+      }
+    }
     await conversation.update({ intakeState: state });
     await Message.create({
       conversationId: conversation.id,
@@ -967,13 +1050,12 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   if (!openaiClient) {
     return res.status(503).json({ message: "OpenAI is not configured on the server." });
   }
-  const assistant = await Assistant.findByPk(widget.assistantId, {
-    include: [{ model: AssistantConfiguration, as: "configuration" }],
-  });
-  const configuration = assistant?.configuration;
   const instructions = [
     configuration?.instructions || "",
     configuration?.knowledgeBase ? `Knowledge base:\n${configuration.knowledgeBase}` : "",
+    fromVoice
+      ? "Reply in the same language as the user's current message. Interpret the message naturally and translate your response when needed."
+      : "",
   ].filter(Boolean).join("\n\n");
   const previousResponse = await Message.findOne({
     where: {

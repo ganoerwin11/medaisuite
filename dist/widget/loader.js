@@ -179,7 +179,11 @@
               return fetch(baseUrl + "/api/public/widgets/" + encodeURIComponent(widgetId) + "/messages", {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-Widget-Session": token },
-                body: JSON.stringify({ content: text, idempotencyKey: createIdempotencyKey() }),
+                body: JSON.stringify({
+                  content: text,
+                  fromVoice: fromVoice,
+                  idempotencyKey: createIdempotencyKey(),
+                }),
               });
             })
             .then(readResponse)
@@ -263,7 +267,7 @@
             response: {
               instructions: "Read this exact text aloud. Do not add, remove, or change any words: " + JSON.stringify(text),
               output_modalities: ["audio"],
-              max_output_tokens: 512,
+              max_output_tokens: 2048,
             },
         }));
       }
@@ -407,7 +411,7 @@
                 completeVoiceReply();
               } else if (message.type === "response.done") {
                 if (voiceReplyActive && !voiceReplyCompletionTimer) {
-                  voiceReplyCompletionTimer = setTimeout(completeVoiceReply, 750);
+                  voiceReplyCompletionTimer = setTimeout(completeVoiceReply, 30000);
                 }
               } else if (message.type === "error") {
                 failVoice(message.error && message.error.message || "Voice chat encountered an error.");
