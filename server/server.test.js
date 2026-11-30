@@ -179,6 +179,9 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.equal(session.model, "gpt-realtime-mini");
   assert.equal(session.audio.output.voice, "coral");
   assert.equal(session.audio.input.turn_detection.create_response, false);
+  assert.equal(session.audio.input.turn_detection.threshold, 0.65);
+  assert.equal(session.audio.input.turn_detection.silence_duration_ms, 700);
+  assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
   assert.deepEqual(session.output_modalities, ["audio"]);
 });
 
@@ -252,6 +255,8 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(response.headers.get("content-type") || "", /javascript/);
     const source = await response.text();
     assert.match(source, /attachShadow/);
+    assert.doesNotMatch(source, /speakInitialVoiceReply/);
+    assert.match(source, /input_audio_buffer\.speech_started/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
   });
 });

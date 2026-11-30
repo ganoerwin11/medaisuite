@@ -73,9 +73,15 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
       "Do not respond automatically. The application transcribes each user turn, handles intake consent and saves answers, then sends the exact reply for you to speak. When asked to respond, speak only the supplied text without adding or changing anything.",
     audio: {
       input: {
-        transcription: { model: "gpt-4o-mini-transcribe" },
+        transcription: {
+          model: "gpt-4o-mini-transcribe",
+          prompt:
+            "Transcribe only clear speech from the caller. Return an empty transcript for silence or background noise.",
+        },
         turn_detection: {
           type: "server_vad",
+          threshold: 0.65,
+          silence_duration_ms: 700,
           create_response: false,
           interrupt_response: false,
         },
