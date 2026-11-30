@@ -561,6 +561,18 @@ async function normalizeDbAnswer(question, speech) {
   return { text, value: null };
 }
 
+export function shouldPersistVoiceAssistantReply(fromVoice, state) {
+  if (!fromVoice) return true;
+  const questionCodes = new Set(
+    (state.questions || []).map((question) => question.code),
+  );
+  return (
+    state.pendingCode === "consent" ||
+    state.pendingCode === "recap" ||
+    !questionCodes.has(state.pendingCode)
+  );
+}
+
 const assistantConfigurationFields = [
   "instructions",
   "welcomeMessage",
@@ -918,6 +930,10 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
       });
     }
   }
+  intakeState.voiceGreeting = await generateVoiceChatIntro(
+    assistant?.configuration,
+    assistant?.name,
+  );
   const conversation = await Conversation.create({
     publicSessionId,
     assistantId: widget.assistantId,
@@ -938,10 +954,7 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     publicSessionId,
     intakeEnabled: intakeState.active,
-    voiceGreeting: await generateVoiceChatIntro(
-      assistant?.configuration,
-      assistant?.name,
-    ),
+    voiceGreeting: intakeState.voiceGreeting,
     firstPrompt: intakeState.active
       ? await translateReply(
           await intakePrompt(intakeState),
@@ -1130,11 +1143,13 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
       content,
       idempotencyKey: idempotencyKey || null,
     });
-    await Message.create({
-      conversationId: conversation.id,
-      role: "assistant",
-      content: reply,
-    });
+    if (shouldPersistVoiceAssistantReply(fromVoice, state)) {
+      await Message.create({
+        conversationId: conversation.id,
+        role: "assistant",
+        content: reply,
+      });
+    }
     await UsageLog.create({
       assistantId: widget.assistantId,
       widgetId: widget.id,
@@ -1246,6 +1261,24 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
     const session = buildRealtimeVoiceSession(configuration);
     if (voiceSession.conversation.kind !== "voice") {
       await voiceSession.conversation.update({ kind: "voice" });
+    }
+    const voiceGreeting =
+      voiceSession.conversation.intakeState?.voiceGreeting ||
+      await generateVoiceChatIntro(configuration, assistant?.name);
+    const existingVoiceIntro = await Message.findOne({
+      where: {
+        conversationId: voiceSession.conversationId,
+        role: "assistant",
+        content: voiceGreeting,
+      },
+      attributes: ["id"],
+    });
+    if (!existingVoiceIntro) {
+      await Message.create({
+        conversationId: voiceSession.conversationId,
+        role: "assistant",
+        content: voiceGreeting,
+      });
     }
     const response = await openaiClient.realtime.calls.create({ sdp, session });
     const answerSdp = await response.text();

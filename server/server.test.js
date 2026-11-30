@@ -10,6 +10,7 @@ const {
   generateIntakeConsentPrompt,
   generateVoiceChatIntro,
   normalizeSdpOffer,
+  shouldPersistVoiceAssistantReply,
 } = await import("./server.js");
 
 const DEMO_ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@clinic.local";
@@ -280,6 +281,20 @@ test("intake state preserves the generated consent prompt", () => {
   );
 });
 
+test("voice transcripts exclude configured questionnaire prompts", () => {
+  const state = {
+    pendingCode: "A01",
+    questions: [{ code: "A01", prompt: "Are you a new patient?" }],
+  };
+
+  assert.equal(shouldPersistVoiceAssistantReply(true, state), false);
+  assert.equal(shouldPersistVoiceAssistantReply(false, state), true);
+  assert.equal(
+    shouldPersistVoiceAssistantReply(true, { ...state, pendingCode: "recap" }),
+    true,
+  );
+});
+
 test("default VMA instructions are available to the assistant editor", async () => {
   await withServer(async (port) => {
     const token = await login(port);
@@ -389,6 +404,7 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /response\.output_audio_transcript\.delta/);
     assert.match(source, /voiceReplyTranscript/);
     assert.match(source, /if \(!fromVoice\) appendMessage\(messages, "assistant"/);
+    assert.doesNotMatch(source, /conversation\.intakeState.*questions/);
     assert.match(source, /ai-chat-tab/);
     assert.match(source, /ai-voice-tab/);
     assert.match(source, /setConversationMode/);
