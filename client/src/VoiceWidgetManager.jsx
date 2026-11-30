@@ -30,6 +30,7 @@ export function VoiceWidgetManager({ onToast }) {
   const [domains, setDomains] = useState("");
   const [embed, setEmbed] = useState("");
   const [intakeEnabled, setIntakeEnabled] = useState(true);
+  const [savingInstructions, setSavingInstructions] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -53,9 +54,16 @@ export function VoiceWidgetManager({ onToast }) {
         throw new Error(body.message || "Could not load assistants and widgets.");
       }
 
-      setAssistants(await assistantResponse.json());
-      setWidgets(await widgetResponse.json());
+      const nextAssistants = await assistantResponse.json();
       const defaults = await defaultInstructionsResponse.json();
+      setAssistants(nextAssistants.map((assistant) => ({
+        ...assistant,
+        configuration: {
+          ...assistant.configuration,
+          instructions: assistant.configuration?.instructions || defaults.instructions || "",
+        },
+      })));
+      setWidgets(await widgetResponse.json());
       setInstructions((current) => current || defaults.instructions || "");
     } catch (error) {
       setLoadError(error.message || "Could not load assistants and widgets.");
@@ -147,6 +155,45 @@ export function VoiceWidgetManager({ onToast }) {
       return;
     }
     onToast(`Assistant language changed to ${LANGUAGE_OPTIONS.find(([code]) => code === nextLanguage)?.[1] || nextLanguage}.`);
+  }
+
+  function updateAssistantInstructions(assistant, nextInstructions) {
+    setAssistants((current) =>
+      current.map((item) =>
+        item.id === assistant.id
+          ? {
+              ...item,
+              configuration: { ...item.configuration, instructions: nextInstructions },
+            }
+          : item,
+      ),
+    );
+  }
+
+  async function saveAssistantInstructions(assistant) {
+    setSavingInstructions(true);
+    try {
+      const response = await apiFetch(`/api/assistants/${assistant.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          configuration: { instructions: assistant.configuration?.instructions || "" },
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.message || "Could not save assistant instructions.");
+      }
+      setAssistants((current) =>
+        current.map((item) => (item.id === assistant.id ? body : item)),
+      );
+      onToast(`Instructions saved for ${assistant.name}.`);
+    } catch (error) {
+      onToast(error.message || "Could not save assistant instructions.");
+      await load();
+    } finally {
+      setSavingInstructions(false);
+    }
   }
 
   if (loading) {
@@ -305,6 +352,42 @@ export function VoiceWidgetManager({ onToast }) {
             </table>
           </div>
         )}
+        {(() => {
+          const selectedAssistant = assistants.find(
+            (assistant) => String(assistant.id) === selectedAssistantId,
+          );
+          if (!selectedAssistant) return null;
+          return (
+            <div className="assistant-instructions-editor">
+              <div className="assistant-list-heading">
+                <div>
+                  <h2>Instructions for {selectedAssistant.name}</h2>
+                  <p>
+                    Edit the VMA script and behavior for this assistant. These instructions are saved per assistant.
+                  </p>
+                </div>
+              </div>
+              <label className="assistant-field">
+                <span>VMA instructions and script</span>
+                <textarea
+                  rows={18}
+                  value={selectedAssistant.configuration?.instructions || ""}
+                  onChange={(event) =>
+                    updateAssistantInstructions(selectedAssistant, event.target.value)
+                  }
+                />
+              </label>
+              <button
+                className="assistant-primary-button"
+                type="button"
+                disabled={savingInstructions}
+                onClick={() => saveAssistantInstructions(selectedAssistant)}
+              >
+                {savingInstructions ? "Saving..." : "Save assistant script"}
+              </button>
+            </div>
+          );
+        })()}
       </section>
 
       <section className="assistant-panel assistant-list-panel">

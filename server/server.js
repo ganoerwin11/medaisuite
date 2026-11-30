@@ -552,6 +552,9 @@ app.post("/api/assistants", requireAuth, requireRole("admin"), async (req, res) 
       .filter((field) => req.body?.configuration?.[field] !== undefined)
       .map((field) => [field, req.body.configuration[field]]),
   );
+  if (!String(configuration.instructions || "").trim()) {
+    configuration.instructions = DEFAULT_VMA_INSTRUCTIONS;
+  }
   const result = await sequelize.transaction(async (transaction) => {
     const assistant = await Assistant.create(
       { name, description: String(req.body.description || "").trim(), active: req.body.active !== false },

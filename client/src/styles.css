@@ -894,6 +894,12 @@
     .assistant-table-action svg { width: 13px; height: 13px; }
     .assistant-form-hint { margin: -4px 0 0; color: #9aa5b7; font-size: 8px; }
     .assistant-list-panel { padding-bottom: 7px; }
+    .assistant-instructions-editor {
+      margin: 16px 0 8px;
+      padding-top: 18px;
+      border-top: 1px solid rgba(130,148,181,.16);
+    }
+    .assistant-instructions-editor .assistant-field textarea { min-height: 320px; }
     .assistant-list-heading { justify-content: space-between; gap: 12px; margin-bottom: 13px; }
     .assistant-count {
       padding: 5px 8px;
