@@ -178,9 +178,12 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.equal(session.type, "realtime");
   assert.equal(session.model, "gpt-realtime-mini");
   assert.equal(session.audio.output.voice, "coral");
+  assert.equal(session.audio.input.transcription.language, "en");
   assert.equal(session.audio.input.turn_detection.create_response, false);
-  assert.equal(session.audio.input.turn_detection.threshold, 0.65);
-  assert.equal(session.audio.input.turn_detection.silence_duration_ms, 700);
+  assert.equal(session.audio.input.turn_detection.threshold, 0.5);
+  assert.equal(session.audio.input.turn_detection.prefix_padding_ms, 300);
+  assert.equal(session.audio.input.turn_detection.silence_duration_ms, 900);
+  assert.match(session.audio.input.transcription.prompt, /do not translate/i);
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
   assert.deepEqual(session.output_modalities, ["audio"]);
 });
@@ -258,6 +261,7 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /speakInitialVoiceReply/);
     assert.match(source, /output_audio_buffer\.stopped/);
     assert.match(source, /voiceReplyQueue/);
+    assert.match(source, /Please repeat your answer/);
     assert.match(source, /input_audio_buffer\.speech_started/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
   });

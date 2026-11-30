@@ -204,9 +204,17 @@
 
       function queueVoiceTranscript(transcript) {
         var text = String(transcript || "").trim();
-        if (!text || text.length > 4000) return;
+        if (!text || text.length > 4000) {
+          requestVoiceRepeat();
+          return;
+        }
         voiceTranscriptQueue.push(text);
         processVoiceTranscriptQueue();
+      }
+
+      function requestVoiceRepeat() {
+        if (processingVoiceTranscript || voiceReplyActive) return;
+        queueVoiceReply("I couldn't hear that clearly. Please repeat your answer.");
       }
 
       function processVoiceTranscriptQueue() {
@@ -408,7 +416,7 @@
                 if (message.item_id) processedVoiceItems[message.item_id] = true;
                 var speechDetected = voiceSpeechDetected;
                 voiceSpeechDetected = false;
-                if (speechDetected && message.transcript) queueVoiceTranscript(message.transcript);
+                if (speechDetected) queueVoiceTranscript(message.transcript);
               } else if (message.type === "conversation.item.input_audio_transcription.failed") {
                 var failedSpeechDetected = voiceSpeechDetected;
                 voiceSpeechDetected = false;

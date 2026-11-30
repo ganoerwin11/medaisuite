@@ -66,6 +66,10 @@ const openaiClient = process.env.OPENAI_API_KEY
   : null;
 
 function buildRealtimeVoiceSession(configuration, env = process.env) {
+  const language = String(configuration?.language || "en")
+    .trim()
+    .toLowerCase()
+    .split(/[-_]/)[0];
   return {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
@@ -75,13 +79,15 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
       input: {
         transcription: {
           model: "gpt-4o-mini-transcribe",
+          language: /^[a-z]{2,3}$/.test(language) ? language : "en",
           prompt:
-            "Transcribe only clear speech from the caller. Return an empty transcript for silence or background noise.",
+            "Transcribe only the caller's clear speech in the configured language. Do not translate, guess missing words, or switch languages. Preserve names, numbers, and spelling as spoken. Return an empty transcript when speech is uncertain, incomplete, silence, or background noise.",
         },
         turn_detection: {
           type: "server_vad",
-          threshold: 0.65,
-          silence_duration_ms: 700,
+          threshold: 0.5,
+          prefix_padding_ms: 300,
+          silence_duration_ms: 900,
           create_response: false,
           interrupt_response: false,
         },
