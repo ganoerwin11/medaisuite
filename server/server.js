@@ -97,7 +97,7 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
           prefix_padding_ms: 400,
           silence_duration_ms: 1100,
           create_response: false,
-          interrupt_response: false,
+          interrupt_response: true,
         },
       },
       output: { voice: configuration?.voice || env.OPENAI_VOICE || "alloy" },
@@ -487,6 +487,30 @@ export async function generateIntakeConsentPrompt(
     throw new Error("The AI provider returned an empty intake consent prompt.");
   }
   return prompt;
+}
+
+async function generateVoiceChatIntro(configuration) {
+  const fallback =
+    "Hello! My name is Vanessa, and I’m your Virtual Assistant. Before we begin, I’d like to let you know that voice chat audio is not recorded, and transcript information is saved only after your consent. How may I assist you today?";
+  if (!openaiClient) return fallback;
+
+  try {
+    const response = await openaiClient.responses.create({
+      model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
+      instructions: [
+        configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+        assistantLanguageInstruction(configuration),
+        "Create a warm voice-chat introduction. The assistant's name is Vanessa and the identity is Virtual Assistant. Clearly say that audio is not recorded and that transcript information is saved only after the caller consents. End by asking how the assistant can help. Return only the introduction.",
+      ].join("\n\n"),
+      input: "Create the initial voice-chat introduction.",
+      max_output_tokens: 160,
+      temperature: 0.4,
+    });
+    return String(response.output_text || "").trim() || fallback;
+  } catch (error) {
+    console.warn("OpenAI voice introduction generation failed:", error.message);
+    return fallback;
+  }
 }
 
 async function intakePrompt(state) {
@@ -908,6 +932,7 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     publicSessionId,
     intakeEnabled: intakeState.active,
+    voiceGreeting: await generateVoiceChatIntro(assistant?.configuration),
     firstPrompt: intakeState.active
       ? await translateReply(
           await intakePrompt(intakeState),
@@ -1291,26 +1316,17 @@ function buildIntakeSteps(settings, questions = []) {
 
 function buildIntakeTwiml(
   prompt,
-  { record, recordingCallbackUrl, baseUrl, step, retry },
+  { baseUrl, step, retry },
 ) {
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const response = new VoiceResponse();
-  if (record && step === 0 && retry === 0) {
-    response.say(
-      { voice: "alice" },
-      "This call may be recorded for quality and scheduling purposes.",
-    );
-    response.start().recording({
-      recordingStatusCallback: recordingCallbackUrl,
-      recordingStatusCallbackEvent: "completed",
-    });
-  }
   const gather = response.gather({
     input: "speech",
     action: `${baseUrl}/api/voice/twilio/intake?step=${step}&retry=${retry}`,
     method: "POST",
     speechTimeout: "auto",
     timeout: 5,
+    bargeIn: true,
   });
   gather.say({ voice: "alice" }, prompt);
   return response.toString();
@@ -1483,7 +1499,9 @@ app.get("/api/voice/twilio/status", requireAuth, async (_req, res) => {
 });
 
 async function generateAiGreeting(from) {
-  const fallback = `Thank you for calling. I am the AI receptionist.`;
+  const intro =
+    "Hello! My name is Vanessa, and I’m your Virtual Assistant. Before we begin, I’d like to let you know that this call may be recorded for quality assurance and training purposes. How may I assist you today?";
+  const fallback = intro;
 
   if (!openaiClient) {
     return fallback;
@@ -1501,7 +1519,10 @@ async function generateAiGreeting(from) {
         },
         {
           role: "user",
-          content: `Write a friendly 1-sentence clinic receptionist greeting for a caller from ${from}. Mention we can help with appointments, questions, or urgent concerns. Do not ask any questions.`,
+          content:
+            `Use this required introduction for a caller from ${from}, preserving its meaning and all required details: "${intro}" ` +
+            "Keep the assistant's name Vanessa, the Virtual Assistant identity, the recording notice, and the closing question. " +
+            "Do not add claims or questions. Return only the introduction.",
         },
       ],
     });
@@ -2385,6 +2406,7 @@ if (IS_PRODUCTION) {
 
 export {
   app,
+  buildIntakeTwiml,
   buildRealtimeVoiceSession,
   cloneIntakeState,
   normalizeSdpOffer,

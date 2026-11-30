@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 process.env.NODE_ENV = "test";
 const {
   app,
+  buildIntakeTwiml,
   buildRealtimeVoiceSession,
   cloneIntakeState,
   generateIntakeConsentPrompt,
@@ -188,6 +189,7 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.equal(session.audio.input.turn_detection.threshold, 0.45);
   assert.equal(session.audio.input.turn_detection.prefix_padding_ms, 400);
   assert.equal(session.audio.input.turn_detection.silence_duration_ms, 1100);
+  assert.equal(session.audio.input.turn_detection.interrupt_response, true);
   assert.match(session.audio.input.transcription.prompt, /automatically detect/i);
   assert.match(session.audio.input.transcription.prompt, /do not translate/i);
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
@@ -196,6 +198,17 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.match(session.instructions, /language code "fil"/i);
   assert.match(session.instructions, /do not switch to the user's language/i);
   assert.match(session.instructions, /managed conversation/i);
+});
+
+test("Twilio intake prompts allow the caller to interrupt Vanessa", () => {
+  const twiml = buildIntakeTwiml(
+    "Hello! My name is Vanessa, and I’m your Virtual Assistant.",
+    { baseUrl: "https://example.test", step: 0, retry: 0 },
+  );
+
+  assert.match(twiml, /bargeIn="true"/);
+  assert.match(twiml, /<Gather[^>]*bargeIn="true"/);
+  assert.match(twiml, /<Say voice="alice">Hello! My name is Vanessa/);
 });
 
 test("AI intake consent prompts follow the assistant instructions and language", async () => {
@@ -324,6 +337,8 @@ test("standalone loader is served without exposing server secrets", async () => 
     const source = await response.text();
     assert.match(source, /attachShadow/);
     assert.match(source, /speakInitialVoiceReply/);
+    assert.match(source, /voiceGreeting/);
+    assert.match(source, /queueVoiceReply\(voiceGreeting\)/);
     assert.match(source, /output_audio_buffer\.stopped/);
     assert.match(source, /voiceReplyQueue/);
     assert.match(source, /Please repeat your answer/);

@@ -121,6 +121,7 @@
       var pendingVoiceTranscriptItem = null;
       var pendingVoiceTranscriptText = "";
       var lastAssistantReply = config.welcomeMessage || "How can I help you today?";
+      var voiceGreeting = config.welcomeMessage || "Hello! My name is Vanessa, and I’m your Virtual Assistant. How may I assist you today?";
       root.style.setProperty("--ai-primary", config.primaryColor);
 
       function setConversationMode(mode) {
@@ -180,6 +181,7 @@
               throw new Error(result.body.message || "Could not start chat.");
             }
             sessionToken = result.body.sessionToken;
+            voiceGreeting = result.body.voiceGreeting || voiceGreeting;
             if (result.body.firstPrompt) {
               lastAssistantReply = result.body.firstPrompt;
               appendMessage(messages, "assistant", lastAssistantReply);
@@ -314,7 +316,7 @@
           !voiceReplyQueue.length
         ) return;
         voiceReplyActive = true;
-        setMicrophoneEnabled(false);
+        setMicrophoneEnabled(true);
         var text = voiceReplyQueue.shift();
         voiceReplyExpectedText = text;
         voiceReplyTranscript = "";
@@ -364,7 +366,7 @@
           voiceEvents.readyState !== "open"
         ) return;
         voiceGreetingSent = true;
-        queueVoiceReply(lastAssistantReply);
+        queueVoiceReply(voiceGreeting);
       }
 
       function configureVoiceSession() {
@@ -479,6 +481,10 @@
               }
               if (message.type === "input_audio_buffer.speech_started") {
                 voiceSpeechDetected = true;
+                if (voiceReplyActive && voiceEvents && voiceEvents.readyState === "open") {
+                  voiceEvents.send(JSON.stringify({ type: "response.cancel" }));
+                  completeVoiceReply();
+                }
                 pendingVoiceTranscriptText = "";
                 pendingVoiceTranscriptItem = appendMessage(messages, "user", "Listening…");
                 pendingVoiceTranscriptItem.classList.add("ai-live");
