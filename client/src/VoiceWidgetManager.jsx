@@ -17,6 +17,17 @@ const LANGUAGE_OPTIONS = [
   ["ar", "Arabic"],
   ["vi", "Vietnamese"],
 ];
+const VOICE_OPTIONS = ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"];
+const EMPTY_ASSISTANT_DRAFT = {
+  name: "",
+  description: "",
+  active: true,
+  model: "gpt-4o-mini",
+  voice: "alloy",
+  language: "en",
+  intakeEnabled: true,
+  instructions: "",
+};
 
 export function VoiceWidgetManager({ onToast }) {
   const { apiFetch } = useAuth();
@@ -31,6 +42,8 @@ export function VoiceWidgetManager({ onToast }) {
   const [embed, setEmbed] = useState("");
   const [intakeEnabled, setIntakeEnabled] = useState(true);
   const [savingInstructions, setSavingInstructions] = useState(false);
+  const [assistantDraft, setAssistantDraft] = useState(EMPTY_ASSISTANT_DRAFT);
+  const [defaultInstructions, setDefaultInstructions] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -56,6 +69,7 @@ export function VoiceWidgetManager({ onToast }) {
 
       const nextAssistants = await assistantResponse.json();
       const defaults = await defaultInstructionsResponse.json();
+      setDefaultInstructions(defaults.instructions || "");
       setAssistants(nextAssistants.map((assistant) => ({
         ...assistant,
         configuration: {
@@ -65,6 +79,22 @@ export function VoiceWidgetManager({ onToast }) {
       })));
       setWidgets(await widgetResponse.json());
       setInstructions((current) => current || defaults.instructions || "");
+      const selected = nextAssistants.find(
+        (assistant) => String(assistant.id) === selectedAssistantId,
+      ) || nextAssistants[0];
+      if (selected) {
+        setSelectedAssistantId(String(selected.id));
+        setAssistantDraft({
+          name: selected.name || "",
+          description: selected.description || "",
+          active: selected.active !== false,
+          model: selected.configuration?.model || "gpt-4o-mini",
+          voice: selected.configuration?.voice || "alloy",
+          language: selected.configuration?.language || "en",
+          intakeEnabled: selected.configuration?.intakeEnabled !== false,
+          instructions: selected.configuration?.instructions || defaults.instructions || "",
+        });
+      }
     } catch (error) {
       setLoadError(error.message || "Could not load assistants and widgets.");
     } finally {
@@ -132,52 +162,45 @@ export function VoiceWidgetManager({ onToast }) {
     await load();
   }
 
-  async function updateAssistantLanguage(assistant, nextLanguage) {
-    setAssistants((current) =>
-      current.map((item) =>
-        item.id === assistant.id
-          ? {
-              ...item,
-              configuration: { ...item.configuration, language: nextLanguage },
-            }
-          : item,
-      ),
-    );
-    const response = await apiFetch(`/api/assistants/${assistant.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ configuration: { language: nextLanguage } }),
+  function selectAssistant(assistant) {
+    setSelectedAssistantId(String(assistant.id));
+    setAssistantDraft({
+      name: assistant.name || "",
+      description: assistant.description || "",
+      active: assistant.active !== false,
+      model: assistant.configuration?.model || "gpt-4o-mini",
+      voice: assistant.configuration?.voice || "alloy",
+      language: assistant.configuration?.language || "en",
+      intakeEnabled: assistant.configuration?.intakeEnabled !== false,
+      instructions: assistant.configuration?.instructions || defaultInstructions,
     });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      onToast(body.message || "Could not update the assistant language.");
-      await load();
+  }
+
+  function updateAssistantDraft(field, value) {
+    setAssistantDraft((current) => ({ ...current, [field]: value }));
+  }
+
+  async function saveAssistant(assistant) {
+    if (!assistantDraft.name.trim()) {
+      onToast("Assistant name is required.");
       return;
     }
-    onToast(`Assistant language changed to ${LANGUAGE_OPTIONS.find(([code]) => code === nextLanguage)?.[1] || nextLanguage}.`);
-  }
-
-  function updateAssistantInstructions(assistant, nextInstructions) {
-    setAssistants((current) =>
-      current.map((item) =>
-        item.id === assistant.id
-          ? {
-              ...item,
-              configuration: { ...item.configuration, instructions: nextInstructions },
-            }
-          : item,
-      ),
-    );
-  }
-
-  async function saveAssistantInstructions(assistant) {
     setSavingInstructions(true);
     try {
       const response = await apiFetch(`/api/assistants/${assistant.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          configuration: { instructions: assistant.configuration?.instructions || "" },
+          name: assistantDraft.name,
+          description: assistantDraft.description,
+          active: assistantDraft.active,
+          configuration: {
+            model: assistantDraft.model,
+            voice: assistantDraft.voice,
+            language: assistantDraft.language,
+            intakeEnabled: assistantDraft.intakeEnabled,
+            instructions: assistantDraft.instructions,
+          },
         }),
       });
       const body = await response.json().catch(() => ({}));
@@ -187,7 +210,8 @@ export function VoiceWidgetManager({ onToast }) {
       setAssistants((current) =>
         current.map((item) => (item.id === assistant.id ? body : item)),
       );
-      onToast(`Instructions saved for ${assistant.name}.`);
+      onToast(`${body.name || assistant.name} updated.`);
+      selectAssistant(body);
     } catch (error) {
       onToast(error.message || "Could not save assistant instructions.");
       await load();
@@ -330,21 +354,16 @@ export function VoiceWidgetManager({ onToast }) {
               <tbody>{assistants.map((assistant) => (
                 <tr key={assistant.id} className={String(assistant.id) === selectedAssistantId ? "is-selected" : ""}>
                   <td>
-                    <button className="assistant-name-button" type="button" aria-pressed={String(assistant.id) === selectedAssistantId} onClick={() => setSelectedAssistantId(String(assistant.id))}>
+                    <button className="assistant-name-button" type="button" aria-pressed={String(assistant.id) === selectedAssistantId} onClick={() => selectAssistant(assistant)}>
                       <span className="assistant-row-icon"><Bot aria-hidden="true" /></span>
                       <span>{assistant.name}</span>
                     </button>
                   </td>
                   <td><span className="assistant-model">{assistant.configuration?.model || "gpt-4o-mini"}</span></td>
                   <td>
-                    <select
-                      className="assistant-language"
-                      aria-label={`Language for ${assistant.name}`}
-                      value={assistant.configuration?.language || "en"}
-                      onChange={(event) => updateAssistantLanguage(assistant, event.target.value)}
-                    >
-                      {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                    </select>
+                    <span className="assistant-model">
+                      {LANGUAGE_OPTIONS.find(([code]) => code === (assistant.configuration?.language || "en"))?.[1] || "English"}
+                    </span>
                   </td>
                   <td><span className={`assistant-status${assistant.active ? " is-active" : ""}`}>{assistant.active ? "Active" : "Inactive"}</span></td>
                 </tr>
@@ -360,31 +379,58 @@ export function VoiceWidgetManager({ onToast }) {
           return (
             <div className="assistant-instructions-editor">
               <div className="assistant-list-heading">
-                <div>
-                  <h2>Instructions for {selectedAssistant.name}</h2>
-                  <p>
-                    Edit the VMA script and behavior for this assistant. These instructions are saved per assistant.
-                  </p>
-                </div>
+                <div><h2>Manage {selectedAssistant.name}</h2><p>Update settings and save this assistant's VMA script.</p></div>
+              </div>
+              <div className="assistant-manage-grid">
+                <label className="assistant-field">
+                  <span>Assistant name</span>
+                  <input value={assistantDraft.name} onChange={(event) => updateAssistantDraft("name", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Description</span>
+                  <input value={assistantDraft.description} onChange={(event) => updateAssistantDraft("description", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Language</span>
+                  <select value={assistantDraft.language} onChange={(event) => updateAssistantDraft("language", event.target.value)}>
+                    {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="assistant-field">
+                  <span>Model</span>
+                  <input value={assistantDraft.model} onChange={(event) => updateAssistantDraft("model", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Voice</span>
+                  <select value={assistantDraft.voice} onChange={(event) => updateAssistantDraft("voice", event.target.value)}>
+                    {VOICE_OPTIONS.map((voice) => <option key={voice} value={voice}>{voice}</option>)}
+                  </select>
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={assistantDraft.active} onChange={(event) => updateAssistantDraft("active", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Assistant active</strong><small>Allow assigned widgets to use this assistant.</small></span>
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={assistantDraft.intakeEnabled} onChange={(event) => updateAssistantDraft("intakeEnabled", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Patient intake</strong><small>Run the configured questionnaire in this assistant.</small></span>
+                </label>
               </div>
               <label className="assistant-field">
                 <span>VMA instructions and script</span>
                 <textarea
                   rows={18}
-                  value={selectedAssistant.configuration?.instructions || ""}
-                  onChange={(event) =>
-                    updateAssistantInstructions(selectedAssistant, event.target.value)
-                  }
+                  value={assistantDraft.instructions}
+                  onChange={(event) => updateAssistantDraft("instructions", event.target.value)}
                 />
               </label>
-              <button
-                className="assistant-primary-button"
-                type="button"
-                disabled={savingInstructions}
-                onClick={() => saveAssistantInstructions(selectedAssistant)}
-              >
-                {savingInstructions ? "Saving..." : "Save assistant script"}
-              </button>
+              <div className="assistant-manage-actions">
+                <button className="assistant-secondary-button" type="button" onClick={() => selectAssistant(selectedAssistant)}>Reset changes</button>
+                <button className="assistant-primary-button" type="button" disabled={savingInstructions} onClick={() => saveAssistant(selectedAssistant)}>
+                  {savingInstructions ? "Saving..." : "Save assistant"}
+                </button>
+              </div>
             </div>
           );
         })()}

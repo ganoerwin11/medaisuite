@@ -233,7 +233,6 @@ const defaultReceptionistQuestions = [
 
 const defaultReceptionistSettings = {
   enabled: false,
-  recordingEnabled: false,
   hoursStart: "08:00",
   hoursEnd: "17:00",
   open24Hours: false,
@@ -605,15 +604,6 @@ function Dashboard() {
     }
   }
 
-  async function handleRecordingChange(event) {
-    const checked = event.target.checked;
-    if ((await saveSettings({ recordingEnabled: checked })) && checked) {
-      setToast(
-        "Callers will hear a recording notice. Confirm consent and retention policy before relying on recordings.",
-      );
-    }
-  }
-
   function updateSettingDraft(field, value) {
     setSettings((current) => ({ ...current, [field]: value }));
   }
@@ -923,7 +913,6 @@ function Dashboard() {
             onEnabledChange={(event) =>
               saveSettings({ enabled: event.target.checked })
             }
-            onRecordingChange={handleRecordingChange}
             onCallFilter={setCallFilter}
             onSelectCall={setSelectedCallId}
             onTest={handleTestReceptionist}
@@ -1522,7 +1511,6 @@ function Receptionist({
   onQuestionnaireChange,
   onQuestionnaireSubmit,
   onEnabledChange,
-  onRecordingChange,
   onCallFilter,
   onSelectCall,
   onTest,
@@ -1785,15 +1773,8 @@ function Receptionist({
                 onChange={onEnabledChange}
               />
             </ConfigRow>
-            <ConfigRow
-              title="Save call recordings"
-              detail="Off by default; configure consent first"
-            >
-              <Toggle
-                label="Save call recordings"
-                checked={settings.recordingEnabled}
-                onChange={onRecordingChange}
-              />
+            <ConfigRow title="Conversation transcripts" detail="Voice audio is never stored">
+              <span className="call-type">Text transcript only</span>
             </ConfigRow>
           </div>
           <form className="questionnaire-form" onSubmit={onQuestionnaireSubmit}>
@@ -1942,7 +1923,6 @@ function Receptionist({
                 <th>Reason</th>
                 <th>Outcome</th>
                 <th>Duration</th>
-                <th>Recording</th>
                 <th />
               </tr>
             </thead>
@@ -1962,13 +1942,6 @@ function Receptionist({
                   </td>
                   <td>{call.duration}</td>
                   <td>
-                    {call.recordingUrl ? (
-                      <RecordingControl url={call.recordingUrl} />
-                    ) : (
-                      "Not stored"
-                    )}
-                  </td>
-                  <td>
                     <button
                       className="text-button"
                       onClick={() => onSelectCall(call.id)}
@@ -1987,9 +1960,6 @@ function Receptionist({
         <div className="call-detail" aria-live="polite">
           <div>
             <h3>{selectedCall.title}</h3>
-            {selectedCall.recordingUrl && (
-              <AuthenticatedAudio url={selectedCall.recordingUrl} />
-            )}
             {selectedCall.lines.map(([speaker, text], index) => (
               <p
                 className="transcript-line"
@@ -2007,52 +1977,6 @@ function Receptionist({
       </section>
     </div>
   );
-}
-
-function useRecordingUrl(url) {
-  const { apiFetch } = useAuth();
-  const [audioUrl, setAudioUrl] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    let objectUrl = "";
-    setAudioUrl("");
-    setError("");
-    if (!url?.startsWith("/api/")) {
-      setAudioUrl(url || "");
-      return undefined;
-    }
-    apiFetch(url)
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load recording.");
-        const blob = await response.blob();
-        if (!active) return;
-        objectUrl = URL.createObjectURL(blob);
-        setAudioUrl(objectUrl);
-      })
-      .catch((loadError) => {
-        if (active) setError(loadError.message);
-      });
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [url, apiFetch]);
-  return { audioUrl, error };
-}
-
-function RecordingControl({ url }) {
-  const { audioUrl, error } = useRecordingUrl(url);
-  if (error) return <span title={error}>Unavailable</span>;
-  if (!audioUrl) return <span>Loading…</span>;
-  return <a href={audioUrl} target="_blank" rel="noreferrer">Listen</a>;
-}
-
-function AuthenticatedAudio({ url }) {
-  const { audioUrl, error } = useRecordingUrl(url);
-  if (error) return <p className="transcript-line">{error}</p>;
-  if (!audioUrl) return <p className="transcript-line">Loading recording…</p>;
-  return <audio className="call-recording-player" controls preload="metadata" src={audioUrl} />;
 }
 
 function VoiceMetric({ label, value, note }) {

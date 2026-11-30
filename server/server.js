@@ -24,7 +24,6 @@ import {
   SecurityLog,
   User,
   UsageLog,
-  VoiceRecording,
   VoiceSession,
   Widget,
   WidgetDomain,
@@ -85,8 +84,8 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
         turn_detection: {
           type: "server_vad",
           threshold: 0.45,
-          prefix_padding_ms: 500,
-          silence_duration_ms: 1800,
+          prefix_padding_ms: 400,
+          silence_duration_ms: 1100,
           create_response: false,
           interrupt_response: false,
         },
@@ -809,7 +808,6 @@ app.get("/api/public/widgets/:widgetId", async (req, res) => {
     textEnabled: plain.textEnabled,
     mobileBehavior: plain.mobileBehavior,
     intakeEnabled,
-    recordingEnabled: (await readReceptionistSettings()).recordingEnabled,
   });
 });
 
@@ -1184,67 +1182,6 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
   }
 });
 
-const RECORDING_TYPES = new Set([
-  "audio/webm",
-  "audio/webm;codecs=opus",
-  "audio/ogg",
-  "audio/ogg;codecs=opus",
-  "audio/mp4",
-]);
-
-app.post(
-  "/api/public/widgets/:widgetId/voice/recording",
-  express.raw({ type: ["audio/webm", "audio/ogg", "audio/mp4"], limit: "30mb" }),
-  async (req, res) => {
-    if (!requireDatabase(res)) return;
-    const voiceSession = await findPublicSession(req);
-    if (!voiceSession) {
-      return res.status(401).json({ message: "A valid widget session is required." });
-    }
-    const widget = await Widget.findOne({
-      where: { publicId: req.params.widgetId, active: true, voiceEnabled: true },
-      include: [{ model: WidgetDomain, as: "domains" }],
-    });
-    if (!widget || !isOriginAuthorized(publicOrigin(req), widget.domains || [])) {
-      return res.status(403).json({ message: "Widget recording is not authorized." });
-    }
-    const settings = await readReceptionistSettings();
-    if (!settings.recordingEnabled) {
-      return res.status(403).json({ message: "Voice recording is disabled." });
-    }
-    if (String(req.get("x-recording-consent") || "") !== "true") {
-      return res.status(400).json({ message: "Recording consent is required." });
-    }
-    const mimeType = String(req.get("content-type") || "").split(";")[0];
-    const fullMimeType = String(req.get("content-type") || "");
-    const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (!RECORDING_TYPES.has(fullMimeType) || !data.length) {
-      return res.status(400).json({ message: "A non-empty WebM, Ogg, or MP4 audio recording is required." });
-    }
-    const extension = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
-    const durationValue = Number(req.get("x-recording-duration"));
-    await VoiceRecording.upsert({
-      voiceSessionId: voiceSession.id,
-      mimeType: fullMimeType,
-      fileName: `voice-${voiceSession.conversationId}-${Date.now()}.${extension}`,
-      durationSeconds: Number.isFinite(durationValue) && durationValue >= 0 ? Math.round(durationValue) : null,
-      data,
-    });
-    res.set("Cache-Control", "no-store");
-    res.status(201).json({ saved: true });
-  },
-);
-
-app.get("/api/voice/recordings/:id", requireAuth, async (req, res) => {
-  if (!requireDatabase(res)) return;
-  const recording = await VoiceRecording.findByPk(req.params.id);
-  if (!recording) return res.status(404).json({ message: "Recording not found." });
-  res.set("Content-Type", recording.mimeType);
-  res.set("Content-Disposition", `inline; filename="${recording.fileName.replace(/"/g, "")}"`);
-  res.set("Cache-Control", "private, no-store");
-  res.send(recording.data);
-});
-
 app.post("/api/public/widgets/:widgetId/voice/end", async (req, res) => {
   if (!requireDatabase(res)) return;
   const voiceSession = await findPublicSession(req);
@@ -1610,8 +1547,7 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
     answers: {},
     customAnswers: [],
     transcript: [["AI receptionist", consentPrompt]],
-    record: settings.recordingEnabled,
-    recordingCallbackUrl: `${baseUrl}/api/voice/twilio/recording-status`,
+    record: false,
     baseUrl,
   };
   intakeSessions.set(callId, session);
@@ -1713,23 +1649,6 @@ app.post("/api/voice/twilio/status", async (req, res) => {
         { where: { id: CallSid } },
       );
     }
-  }
-
-  res.sendStatus(204);
-});
-
-app.post("/api/voice/twilio/recording-status", async (req, res) => {
-  const { CallSid, RecordingUrl, RecordingStatus, RecordingDuration } =
-    req.body || {};
-
-  if (pgReady && CallSid && RecordingUrl && RecordingStatus === "completed") {
-    await Call.update(
-      {
-        recordingUrl: `${RecordingUrl}.mp3`,
-        duration: formatDuration(RecordingDuration),
-      },
-      { where: { id: CallSid } },
-    );
   }
 
   res.sendStatus(204);
@@ -1910,7 +1829,7 @@ function optionalText(value, name, max) {
 function mergeSettingsPatch(current, body) {
   const next = { ...current };
 
-  for (const field of ["enabled", "recordingEnabled", "open24Hours"]) {
+  for (const field of ["enabled", "open24Hours"]) {
     if (field in body) {
       if (typeof body[field] !== "boolean") {
         throw new Error(`${field} must be true or false.`);
@@ -1981,6 +1900,7 @@ function sanitizeIntake(body) {
     throw new Error("Call reason is required.");
   }
 
+  next.recordingEnabled = false;
   return {
     patientName: optionalText(body.patientName, "Patient name", 120),
     phoneNumber: optionalText(body.phoneNumber, "Phone number", 40),
@@ -1998,7 +1918,7 @@ async function readReceptionistSettings() {
 
   return {
     enabled: row.enabled,
-    recordingEnabled: row.recordingEnabled,
+    recordingEnabled: false,
     hoursStart: row.hoursStart,
     hoursEnd: row.hoursEnd,
     open24Hours: row.open24Hours,
@@ -2240,11 +2160,6 @@ async function readCalls() {
             { model: Widget, as: "widget", attributes: ["name", "title"] },
           ],
         },
-        {
-          model: VoiceRecording,
-          as: "recording",
-          attributes: ["id", "durationSeconds", "createdAt"],
-        },
       ],
       order: [["endedAt", "DESC"]],
     }),
@@ -2263,7 +2178,7 @@ async function readCalls() {
     title: row.title,
     lines: entriesByCall.get(row.id) || [],
     summary: summaryByCall.get(row.id) || "",
-    recordingUrl: row.recordingUrl || null,
+    recordingUrl: null,
   }));
   const voiceCalls = voiceSessions
     .filter((session) => session.conversation)
@@ -2272,8 +2187,10 @@ async function readCalls() {
       const messages = [...(conversation.messages || [])].sort(
         (left, right) => left.createdAt - right.createdAt,
       );
-      const durationSeconds = session.recording?.durationSeconds ??
-        Math.max(0, Math.round((new Date(session.endedAt) - new Date(conversation.createdAt)) / 1000));
+      const durationSeconds = Math.max(
+        0,
+        Math.round((new Date(session.endedAt) - new Date(conversation.createdAt)) / 1000),
+      );
       return {
         id: `voice-${session.id}`,
         caller: "Website voice caller",
@@ -2291,7 +2208,7 @@ async function readCalls() {
         summary: messages.length
           ? "Voice widget conversation. Review the transcript and questionnaire details before clinical use."
           : "No transcribed speech was saved for this voice session.",
-        recordingUrl: session.recording ? `/api/voice/recordings/${session.recording.id}` : null,
+        recordingUrl: null,
       };
     });
   return [...voiceCalls, ...phoneCalls].sort(

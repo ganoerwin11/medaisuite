@@ -181,8 +181,8 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.equal(session.audio.input.transcription.language, undefined);
   assert.equal(session.audio.input.turn_detection.create_response, false);
   assert.equal(session.audio.input.turn_detection.threshold, 0.45);
-  assert.equal(session.audio.input.turn_detection.prefix_padding_ms, 500);
-  assert.equal(session.audio.input.turn_detection.silence_duration_ms, 1800);
+  assert.equal(session.audio.input.turn_detection.prefix_padding_ms, 400);
+  assert.equal(session.audio.input.turn_detection.silence_duration_ms, 1100);
   assert.match(session.audio.input.transcription.prompt, /automatically detect/i);
   assert.match(session.audio.input.transcription.prompt, /do not translate/i);
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
@@ -283,9 +283,9 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /fromVoice: fromVoice/);
     assert.match(source, /max_output_tokens: 2048/);
     assert.match(source, /setTimeout\(completeVoiceReply, 30000\)/);
-    assert.match(source, /startMixedVoiceRecording/);
-    assert.match(source, /X-Recording-Consent/);
-    assert.match(source, /recording consent was not given/);
+    assert.doesNotMatch(source, /startMixedVoiceRecording/);
+    assert.doesNotMatch(source, /X-Recording-Consent/);
+    assert.match(source, /Voice audio is not recorded/);
     assert.match(source, /conversation\.item\.input_audio_transcription\.delta/);
     assert.match(source, /pendingVoiceTranscriptItem/);
     assert.match(source, /response\.output_audio_transcript\.delta/);
@@ -298,9 +298,12 @@ test("standalone loader is served without exposing server secrets", async () => 
   });
 });
 
-test("recording playback requires an authenticated dashboard session", async () => {
+test("voice recording endpoint is no longer available", async () => {
   await withServer(async (port) => {
-    const response = await fetch(`http://127.0.0.1:${port}/api/voice/recordings/1`);
-    assert.equal(response.status, 401);
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/voice/recordings/1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.status, 404);
   });
 });

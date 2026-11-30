@@ -53,12 +53,12 @@ export const CLOSING_NOT_CONFIRMED =
 export const CLOSING_DECLINED =
   "No problem. Thank you for calling. Our care team can help you by phone during business hours. Have a good day!";
 
-export function createCallSession({ callId, from, recordingEnabled, customQuestions = [] }) {
+export function createCallSession({ callId, from, customQuestions = [] }) {
   return {
     callId,
     from,
     startedAt: Date.now(),
-    recordingEnabled,
+    recordingEnabled: false,
     recordingConsent: null,
     startRecording: false,
     recordingStarted: false,
