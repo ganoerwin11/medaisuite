@@ -7,8 +7,10 @@ const {
   buildIntakeTwiml,
   buildRealtimeVoiceSession,
   cloneIntakeState,
+  conversationConfiguration,
   generateIntakeConsentPrompt,
   generateVoiceChatIntro,
+  lockAssignedLanguage,
   normalizeSdpOffer,
   shouldPersistVoiceAssistantReply,
   validateTimeRange,
@@ -203,7 +205,28 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.match(session.instructions, /AI Virtual Medical Assistant/i);
   assert.match(session.instructions, /language code "fil"/i);
   assert.match(session.instructions, /do not switch to the user's language/i);
+  assert.match(session.instructions, /even if the user asks you to/i);
   assert.match(session.instructions, /managed conversation/i);
+});
+
+test("conversation language remains locked after assistant configuration changes", () => {
+  const state = lockAssignedLanguage(
+    { active: true, answers: {}, skipped: [] },
+    { language: "fil", voice: "coral" },
+  );
+  const updatedConfiguration = conversationConfiguration(
+    { language: "es", voice: "alloy", model: "new-model" },
+    state,
+  );
+
+  assert.equal(state.assignedLanguage, "fil");
+  assert.equal(updatedConfiguration.language, "fil");
+  assert.equal(updatedConfiguration.voice, "alloy");
+  assert.equal(updatedConfiguration.model, "new-model");
+  assert.equal(
+    buildRealtimeVoiceSession(updatedConfiguration).audio.input.transcription.language,
+    "tl",
+  );
 });
 
 test("Twilio intake prompts allow the caller to interrupt Vanessa", () => {

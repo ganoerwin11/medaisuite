@@ -75,6 +75,26 @@ function configuredAssistantLanguage(configuration) {
   return String(configuration?.language || "en").trim().toLowerCase();
 }
 
+function conversationConfiguration(configuration, intakeState) {
+  const plainConfiguration = configuration?.get
+    ? configuration.get({ plain: true })
+    : { ...(configuration || {}) };
+  return {
+    ...plainConfiguration,
+    language: String(
+      intakeState?.assignedLanguage || configuredAssistantLanguage(configuration),
+    ).trim().toLowerCase(),
+  };
+}
+
+function lockAssignedLanguage(intakeState, configuration) {
+  const state = cloneIntakeState(intakeState || {});
+  if (!state.assignedLanguage) {
+    state.assignedLanguage = configuredAssistantLanguage(configuration);
+  }
+  return state;
+}
+
 function transcriptionLanguage(configuration) {
   const language = configuredAssistantLanguage(configuration);
   return language === "fil" ? "tl" : language;
@@ -82,7 +102,7 @@ function transcriptionLanguage(configuration) {
 
 function assistantLanguageInstruction(configuration) {
   const language = configuredAssistantLanguage(configuration);
-  return `Always communicate only in language code "${language}". Do not switch to the user's language. Translate every spoken or written response into this assigned language, regardless of the language used by the caller.`;
+  return `Always communicate only in language code "${language}". Do not switch to the user's language, even if the user asks you to. Translate every spoken or written response into this assigned language, regardless of the language used by the caller.`;
 }
 
 function buildRealtimeVoiceSession(configuration, env = process.env) {
@@ -952,7 +972,10 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
   const assistant = await Assistant.findByPk(widget.assistantId, {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
-  const intakeState = createIntakeState(assistant?.configuration?.intakeEnabled !== false);
+  const intakeState = lockAssignedLanguage(
+    createIntakeState(assistant?.configuration?.intakeEnabled !== false),
+    assistant?.configuration,
+  );
   if (intakeState.active) {
     intakeState.questions = await readQuestions();
     try {
@@ -1052,7 +1075,17 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   const assistant = await Assistant.findByPk(widget.assistantId, {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
-  const configuration = assistant?.configuration;
+  const storedIntakeState = lockAssignedLanguage(
+    conversation.intakeState,
+    assistant?.configuration,
+  );
+  if (!conversation.intakeState?.assignedLanguage) {
+    await conversation.update({ intakeState: storedIntakeState });
+  }
+  const configuration = conversationConfiguration(
+    assistant?.configuration,
+    storedIntakeState,
+  );
   if (idempotencyKey) {
     const existingUserMessage = await Message.findOne({
       where: { conversationId: conversation.id, role: "user", idempotencyKey },
@@ -1077,7 +1110,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   }
 
   if (conversation.intakeState?.active) {
-    const state = cloneIntakeState(conversation.intakeState);
+    const state = cloneIntakeState(storedIntakeState);
     let shouldSaveQuestionnaire = false;
     let intakeContent = content;
     if (openaiClient) {
@@ -1324,7 +1357,17 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
     const assistant = await Assistant.findByPk(widget.assistantId, {
       include: [{ model: AssistantConfiguration, as: "configuration" }],
     });
-    const configuration = assistant?.configuration;
+    const storedIntakeState = lockAssignedLanguage(
+      voiceSession.conversation.intakeState,
+      assistant?.configuration,
+    );
+    if (!voiceSession.conversation.intakeState?.assignedLanguage) {
+      await voiceSession.conversation.update({ intakeState: storedIntakeState });
+    }
+    const configuration = conversationConfiguration(
+      assistant?.configuration,
+      storedIntakeState,
+    );
     const session = buildRealtimeVoiceSession(configuration);
     if (voiceSession.conversation.kind !== "voice") {
       await voiceSession.conversation.update({ kind: "voice" });
@@ -2520,6 +2563,8 @@ export {
   buildIntakeTwiml,
   buildRealtimeVoiceSession,
   cloneIntakeState,
+  conversationConfiguration,
+  lockAssignedLanguage,
   normalizeSdpOffer,
   validateTimeRange,
 };
