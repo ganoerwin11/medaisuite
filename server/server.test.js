@@ -4,15 +4,13 @@ import assert from "node:assert/strict";
 process.env.NODE_ENV = "test";
 const {
   app,
-  buildIntakeTwiml,
+  buildConversationTwiml,
   buildRealtimeVoiceSession,
-  cloneIntakeState,
+  cloneConversationState,
   conversationConfiguration,
-  generateIntakeConsentPrompt,
   generateVoiceChatIntro,
   lockAssignedLanguage,
   normalizeSdpOffer,
-  shouldPersistVoiceAssistantReply,
   validateTimeRange,
 } = await import("./server.js");
 
@@ -130,47 +128,18 @@ test("receptionist settings reject invalid business hours and clinic lists", asy
   });
 });
 
-test("intake submission requires consent and a call reason", async () => {
+test("Twilio incoming call webhook requires no database to respond with safe fallback", async () => {
   await withServer(async (port) => {
-    const token = await login(port);
-    for (const body of [
-      { reason: "Checkup", consent: false },
-      { reason: "", consent: true },
-    ]) {
-      const response = await fetch(
-        `http://127.0.0.1:${port}/api/receptionist/intake`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(body),
-        },
-      );
-      assert.equal(response.status, 400);
-    }
+    const response = await fetch(`http://127.0.0.1:${port}/api/voice/twilio/incoming`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ From: "+15550001111", CallSid: "CA_test" }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") || "", /xml/);
+    const body = await response.text();
+    assert.match(body, /<Response>/);
   });
-});
-
-test("intake state changes use a detached copy before saving", () => {
-  const previous = {
-    active: true,
-    consent: null,
-    answers: {},
-    skipped: [],
-    pendingCode: "consent",
-    completed: false,
-    retries: 0,
-  };
-  const next = cloneIntakeState(previous);
-  next.consent = true;
-  next.answers.A02 = { text: "Erwin Gano", value: null };
-  next.skipped.push("A01");
-
-  assert.equal(previous.consent, null);
-  assert.deepEqual(previous.answers, {});
-  assert.deepEqual(previous.skipped, []);
 });
 
 test("SDP offers are normalized to CRLF and retain a final line ending", () => {
@@ -211,7 +180,7 @@ test("realtime voice sessions use the configured model and voice", () => {
 
 test("conversation language remains locked after assistant configuration changes", () => {
   const state = lockAssignedLanguage(
-    { active: true, answers: {}, skipped: [] },
+    {},
     { language: "fil", voice: "coral" },
   );
   const updatedConfiguration = conversationConfiguration(
@@ -229,45 +198,16 @@ test("conversation language remains locked after assistant configuration changes
   );
 });
 
-test("Twilio intake prompts allow the caller to interrupt Vanessa", () => {
-  const twiml = buildIntakeTwiml(
+test("Twilio conversation prompts allow the caller to interrupt the assistant", () => {
+  const twiml = buildConversationTwiml(
     "Hello! My name is Vanessa, and I’m your Virtual Assistant.",
-    { baseUrl: "https://example.test", step: 0, retry: 0 },
+    { baseUrl: "https://example.test", retry: 0 },
   );
 
   assert.match(twiml, /bargeIn="true"/);
   assert.match(twiml, /<Gather[^>]*bargeIn="true"/);
+  assert.match(twiml, /action="https:\/\/example\.test\/api\/voice\/twilio\/converse\?retry=0"/);
   assert.match(twiml, /<Say voice="alice">Hello! My name is Vanessa/);
-});
-
-test("AI intake consent prompts follow the assistant instructions and language", async () => {
-  let request;
-  const provider = {
-    responses: {
-      create: async (input) => {
-        request = input;
-        return {
-          output_text:
-            "Maaari ko bang i-save ang ilang detalye para sa inyong medical team? Pakisagot ng oo o hindi.",
-        };
-      },
-    },
-  };
-
-  const prompt = await generateIntakeConsentPrompt(
-    {
-      instructions: "Speak warmly and briefly.",
-      language: "fil",
-      model: "test-model",
-    },
-    provider,
-  );
-
-  assert.match(prompt, /medical team/i);
-  assert.equal(request.model, "test-model");
-  assert.match(request.instructions, /Speak warmly and briefly/);
-  assert.match(request.instructions, /language code "fil"/i);
-  assert.match(request.instructions, /explicitly require a yes or no answer/i);
 });
 
 test("voice introduction uses the configured assistant name and transcription disclosure", async () => {
@@ -297,29 +237,13 @@ test("voice introduction uses the configured assistant name and transcription di
   assert.match(request.instructions, /Use a warm clinical tone/);
 });
 
-test("intake state preserves the generated consent prompt", () => {
-  const state = cloneIntakeState({
-    consentPrompt: "May I save a few details? Please answer yes or no.",
-  });
+test("conversation state can be cloned without mutating the original", () => {
+  const original = { assignedLanguage: "fil", voiceGreeting: "Hi" };
+  const clone = cloneConversationState(original);
+  clone.assignedLanguage = "en";
 
-  assert.equal(
-    state.consentPrompt,
-    "May I save a few details? Please answer yes or no.",
-  );
-});
-
-test("voice transcripts exclude configured questionnaire prompts", () => {
-  const state = {
-    pendingCode: "A01",
-    questions: [{ code: "A01", prompt: "Are you a new patient?" }],
-  };
-
-  assert.equal(shouldPersistVoiceAssistantReply(true, state), false);
-  assert.equal(shouldPersistVoiceAssistantReply(false, state), true);
-  assert.equal(
-    shouldPersistVoiceAssistantReply(true, { ...state, pendingCode: "recap" }),
-    true,
-  );
+  assert.equal(original.assignedLanguage, "fil");
+  assert.equal(clone.assignedLanguage, "en");
 });
 
 test("default VMA instructions are available to the assistant editor", async () => {

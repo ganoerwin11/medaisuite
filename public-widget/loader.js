@@ -85,7 +85,7 @@
         "</section>" +
         '<p class="ai-status" role="status" aria-live="polite"></p>' +
         (config.voiceEnabled
-          ? '<p class="ai-voice-note">Voice audio is not recorded. Only the conversation transcript is saved after you consent to intake.</p>'
+          ? '<p class="ai-voice-note">Voice audio is not recorded. Only the conversation transcript is saved.</p>'
           : "") +
         (config.textEnabled
           ? '<form class="ai-form"><input aria-label="Message" maxlength="4000" placeholder="Type a message..." required><button type="submit" style="background:' + config.primaryColor + '">Send</button></form>'

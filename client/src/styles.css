@@ -401,8 +401,6 @@
       width: auto; min-width: 108px; max-width: 150px; height: 31px; padding: 0 8px; border: 1px solid rgba(224,229,239,.9);
       border-radius: 7px; outline: 0; background: rgba(255,255,255,.72); color: #59667d; font-size: 9px;
     }
-    .questionnaire-form { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
-    .questionnaire-head { margin-bottom: 14px; }
     .questionnaire-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px 12px; }
     .questionnaire-grid label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 8px; font-weight: 700; }
     .questionnaire-grid label.full-width { grid-column: 1 / -1; }
@@ -415,10 +413,6 @@
     .questionnaire-grid select:focus,
     .questionnaire-grid textarea:focus { border-color: #aaa1f5; box-shadow: 0 0 0 3px rgba(113,100,237,.1); }
     .questionnaire-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
-    .questionnaire-consent { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 8px; }
-    .questionnaire-consent input { accent-color: #7365ed; }
-    .saved-questionnaire { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 9px 10px; border-radius: 9px; background: rgba(113,100,237,.07); color: #5f5fd1; font-size: 8px; }
-    .saved-questionnaire strong { font-size: 8px; }
     .setup-page { padding-top: 0; }
     .setup-panel { padding: 22px; }
     .question-editor { display: grid; gap: 12px; margin-top: 16px; }

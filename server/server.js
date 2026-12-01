@@ -7,7 +7,6 @@ import express from "express";
 import cors from "cors";
 import OpenAI from "openai";
 import twilio from "twilio";
-import { saveQuestionnaire } from "./saveIntake.js";
 import {
   AiSummary,
   ApiLog,
@@ -17,10 +16,8 @@ import {
   CallTranscript,
   Clinic,
   Conversation,
-  IntakeRecord,
   Message,
   Order,
-  Patient,
   ReceptionistSetting,
   SecurityLog,
   User,
@@ -34,7 +31,6 @@ import {
 } from "./db.js";
 import {
   readQuestions,
-  saveLiveIntake,
   writeQuestions,
 } from "./saveIntake.js";
 import {
@@ -75,20 +71,23 @@ function configuredAssistantLanguage(configuration) {
   return String(configuration?.language || "en").trim().toLowerCase();
 }
 
-function conversationConfiguration(configuration, intakeState) {
+function conversationConfiguration(configuration, conversationState) {
   const plainConfiguration = configuration?.get
     ? configuration.get({ plain: true })
     : { ...(configuration || {}) };
   return {
     ...plainConfiguration,
     language: String(
-      intakeState?.assignedLanguage || configuredAssistantLanguage(configuration),
+      conversationState?.assignedLanguage || configuredAssistantLanguage(configuration),
     ).trim().toLowerCase(),
   };
 }
 
-function lockAssignedLanguage(intakeState, configuration) {
-  const state = cloneIntakeState(intakeState || {});
+// Persisted per-conversation state (stored in Conversation.intakeState): just the
+// language locked at session start plus cached voice prompts, now that patient
+// intake collection has been removed.
+function lockAssignedLanguage(conversationState, configuration) {
+  const state = cloneConversationState(conversationState || {});
   if (!state.assignedLanguage) {
     state.assignedLanguage = configuredAssistantLanguage(configuration);
   }
@@ -113,7 +112,7 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
     instructions: [
       configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
       assistantLanguageInstruction(configuration),
-      "For this managed conversation, do not respond automatically. The application handles each user turn, intake consent, questionnaire state, and persistence. When asked to respond, speak only the supplied text without adding or changing any words.",
+      "For this managed conversation, do not respond automatically. The application handles each user turn and persistence. When asked to respond, speak only the supplied text without adding or changing any words.",
     ].join("\n\n"),
     audio: {
       input: {
@@ -154,33 +153,6 @@ async function translateReply(text, language, configuration, force = false) {
   const translated = String(response.output_text || "").trim();
   if (!translated) throw new Error("The language translation service returned an empty reply.");
   return translated;
-}
-
-async function normalizeVoiceIntake(text, configuration) {
-  if (!openaiClient) return { content: text, language: configuration?.language || "en" };
-  const response = await openaiClient.responses.create({
-    model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
-    instructions:
-      "Detect the language of the user's message and translate it faithfully into English for an intake form. " +
-      "Preserve names, numbers, addresses, dates, spelling, and yes/no meaning. Return only valid JSON with " +
-      'the shape {"content":"English text","language":"ISO 639-1 language code"}.',
-    input: text,
-    max_output_tokens: 500,
-    temperature: 0,
-  });
-  const raw = String(response.output_text || "").trim();
-  let parsed;
-  try {
-    parsed = JSON.parse(raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
-  } catch {
-    throw new Error("The language translation service returned an invalid result.");
-  }
-  const content = String(parsed.content || "").trim();
-  const language = String(parsed.language || "en").trim().toLowerCase().split(/[-_]/)[0];
-  if (!content || !/^[a-z]{2,3}$/.test(language)) {
-    throw new Error("The language translation service returned an incomplete result.");
-  }
-  return { content, language };
 }
 
 function toE164(value) {
@@ -451,27 +423,8 @@ function isOriginAuthorized(origin, domains) {
   }
 }
 
-function createIntakeState(intakeEnabled) {
-  return intakeEnabled
-    ? {
-        active: true,
-        consent: null,
-        answers: {},
-        skipped: [],
-        pendingCode: "consent",
-        confirmed: null,
-        completed: false,
-        retries: 0,
-      }
-    : { active: false };
-}
-
-function cloneIntakeState(state) {
-  return {
-    ...state,
-    answers: { ...(state.answers || {}) },
-    skipped: [...(state.skipped || [])],
-  };
+function cloneConversationState(state) {
+  return { ...state };
 }
 
 function normalizeSdpOffer(value) {
@@ -480,52 +433,6 @@ function normalizeSdpOffer(value) {
   return lines.length === 1 && !lines[0] ? "" : `${lines.join("\r\n")}\r\n`;
 }
 
-function dbConditionMet(condition, answers) {
-  if (!condition) return true;
-  if (condition.anyOf) return condition.anyOf.some((item) => dbConditionMet(item, answers));
-  const answer = answers[condition.code];
-  if (condition.answered) return Boolean(answer);
-  if (!answer) return false;
-  return answer.value === condition.is;
-}
-
-async function nextIntakeQuestion(state) {
-  const questions = Array.isArray(state.questions)
-    ? state.questions
-    : await readQuestions();
-  return questions.find(
-    (question) =>
-      !state.answers[question.code] &&
-      !state.skipped.includes(question.code) &&
-      dbConditionMet(question.showIf, state.answers),
-  ) || null;
-}
-
-export async function generateIntakeConsentPrompt(
-  configuration,
-  provider = openaiClient,
-) {
-  const fallback =
-    "I would like to collect a few details to share with our medical team. Do you consent to saving this intake information? Please say yes or no.";
-  if (!provider) return fallback;
-
-  const response = await provider.responses.create({
-    model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
-    instructions: [
-      configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
-      assistantLanguageInstruction(configuration),
-      "Create one concise, natural intake-consent question. Clearly explain that the assistant wants to collect patient details and share the saved information with the clinic's medical team. The question must explicitly require a yes or no answer. Do not add any other question or clinical advice. Return only the sentence to speak or display.",
-    ].join("\n\n"),
-    input: "Create the intake consent prompt for the patient.",
-    max_output_tokens: 160,
-    temperature: 0.4,
-  });
-  const prompt = String(response.output_text || "").trim();
-  if (!prompt) {
-    throw new Error("The AI provider returned an empty intake consent prompt.");
-  }
-  return prompt;
-}
 
 export async function generateVoiceChatIntro(
   configuration,
@@ -556,61 +463,6 @@ export async function generateVoiceChatIntro(
   }
 }
 
-async function intakePrompt(state) {
-  if (state.pendingCode === "consent") {
-    return state.consentPrompt ||
-      "I would like to collect a few details to share with our medical team. Do you consent to saving this intake information? Please say yes or no.";
-  }
-  if (state.pendingCode === "recap") {
-    const concern = state.answers.B02?.text || "not given";
-    const symptoms = state.answers.B03?.text || "not given";
-    const name = [state.answers.A02?.text, state.answers.A03?.text].filter(Boolean).join(" ") || "not given";
-    return `Let me confirm. Your name is ${name}, your main concern is ${concern}, and your symptoms are ${symptoms}. Is all of this correct?`;
-  }
-  const questions = Array.isArray(state.questions)
-    ? state.questions
-    : await readQuestions();
-  const question = questions.find((item) => item.code === state.pendingCode);
-  return question?.prompt || "What else would you like to add?";
-}
-
-function parseYesNo(text) {
-  if (/\b(yes|yeah|yep|yup|sure|correct|absolutely|okay|ok)\b/i.test(text)) return "yes";
-  if (/\b(no|nope|nah|none|never|not)\b/i.test(text)) return "no";
-  return null;
-}
-
-async function normalizeDbAnswer(question, speech) {
-  const text = String(speech || "").trim();
-  if (!text) return null;
-  if (question.type === "yesno") {
-    const value = parseYesNo(text);
-    return value ? { text, value } : null;
-  }
-  if (question.type === "scale") {
-    const match = text.match(/\b(10|[1-9])\b/);
-    return match ? { text, value: Number(match[1]) } : null;
-  }
-  if (question.type === "choice") {
-    const lower = text.toLowerCase();
-    const exact = (question.options || []).find((option) => lower.includes(String(option).toLowerCase()));
-    return exact ? { text, value: exact } : null;
-  }
-  return { text, value: null };
-}
-
-export function shouldPersistVoiceAssistantReply(fromVoice, state) {
-  if (!fromVoice) return true;
-  const questionCodes = new Set(
-    (state.questions || []).map((question) => question.code),
-  );
-  return (
-    state.pendingCode === "consent" ||
-    state.pendingCode === "recap" ||
-    !questionCodes.has(state.pendingCode)
-  );
-}
-
 const assistantConfigurationFields = [
   "instructions",
   "welcomeMessage",
@@ -623,7 +475,6 @@ const assistantConfigurationFields = [
   "tools",
   "conversationLimit",
   "usageLimit",
-  "intakeEnabled",
 ];
 const ASSISTANT_LANGUAGES = new Set([
   "en", "es", "fil", "fr", "de", "it", "pt", "zh", "ja", "ko", "hi", "ar", "vi",
@@ -928,7 +779,6 @@ app.get("/api/public/widgets/:widgetId", async (req, res) => {
   const assistant = await Assistant.findByPk(widget.assistantId, {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
-  const intakeEnabled = assistant?.configuration?.intakeEnabled !== false;
   res.set("Access-Control-Allow-Origin", origin || "*");
   res.set("Cache-Control", "no-store");
   res.json({
@@ -948,7 +798,6 @@ app.get("/api/public/widgets/:widgetId", async (req, res) => {
     voiceEnabled: plain.voiceEnabled,
     textEnabled: plain.textEnabled,
     mobileBehavior: plain.mobileBehavior,
-    intakeEnabled,
   });
 });
 
@@ -972,34 +821,12 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
   const assistant = await Assistant.findByPk(widget.assistantId, {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
-  const intakeState = lockAssignedLanguage(
-    createIntakeState(assistant?.configuration?.intakeEnabled !== false),
-    assistant?.configuration,
-  );
-  if (intakeState.active) {
-    intakeState.questions = await readQuestions();
-    try {
-      intakeState.consentPrompt = await generateIntakeConsentPrompt(
-        assistant?.configuration,
-      );
-    } catch (error) {
-      await ApiLog.create({
-        provider: "openai",
-        endpoint: "responses.intake_consent",
-        statusCode: 502,
-        latencyMs: 0,
-        error: error.message,
-      });
-      return res.status(502).json({
-        message: "Could not prepare the assistant's intake consent prompt.",
-      });
-    }
-  }
-  intakeState.voiceGreeting = await generateVoiceChatIntro(
+  const conversationState = lockAssignedLanguage({}, assistant?.configuration);
+  conversationState.voiceGreeting = await generateVoiceChatIntro(
     assistant?.configuration,
     assistant?.name,
   );
-  intakeState.voiceRetryPrompt = await translateReply(
+  conversationState.voiceRetryPrompt = await translateReply(
     "I couldn't hear that clearly. Please repeat your answer.",
     assistant?.configuration?.language,
     assistant?.configuration,
@@ -1010,7 +837,7 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     widgetId: widget.id,
     kind: "text",
     originDomain: origin ? new URL(origin).hostname : null,
-    intakeState,
+    intakeState: conversationState,
   });
   await VoiceSession.create({
     conversationId: conversation.id,
@@ -1023,16 +850,8 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     sessionToken,
     expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     publicSessionId,
-    intakeEnabled: intakeState.active,
-    voiceGreeting: intakeState.voiceGreeting,
-    voiceRetryPrompt: intakeState.voiceRetryPrompt,
-    firstPrompt: intakeState.active
-      ? await translateReply(
-          await intakePrompt(intakeState),
-          assistant?.configuration?.language,
-          assistant?.configuration,
-        )
-      : null,
+    voiceGreeting: conversationState.voiceGreeting,
+    voiceRetryPrompt: conversationState.voiceRetryPrompt,
   });
 });
 
@@ -1075,16 +894,16 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   const assistant = await Assistant.findByPk(widget.assistantId, {
     include: [{ model: AssistantConfiguration, as: "configuration" }],
   });
-  const storedIntakeState = lockAssignedLanguage(
+  const storedConversationState = lockAssignedLanguage(
     conversation.intakeState,
     assistant?.configuration,
   );
   if (!conversation.intakeState?.assignedLanguage) {
-    await conversation.update({ intakeState: storedIntakeState });
+    await conversation.update({ intakeState: storedConversationState });
   }
   const configuration = conversationConfiguration(
     assistant?.configuration,
-    storedIntakeState,
+    storedConversationState,
   );
   if (idempotencyKey) {
     const existingUserMessage = await Message.findOne({
@@ -1109,137 +928,6 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     }
   }
 
-  if (conversation.intakeState?.active) {
-    const state = cloneIntakeState(storedIntakeState);
-    let shouldSaveQuestionnaire = false;
-    let intakeContent = content;
-    if (openaiClient) {
-      try {
-        const normalized = await normalizeVoiceIntake(content, configuration);
-        intakeContent = normalized.content;
-        state.callerLanguage = normalized.language;
-      } catch (error) {
-        await ApiLog.create({
-          provider: "openai",
-          endpoint: "responses.translate_intake",
-          statusCode: 502,
-          latencyMs: 0,
-          error: error.message,
-        });
-        return res.status(502).json({ message: "I could not translate that answer. Please try again." });
-      }
-    }
-    let reply;
-
-    if (state.pendingCode === "consent") {
-      const consent = parseYesNo(intakeContent);
-      if (!consent) {
-        reply = "Please answer yes or no. " + await intakePrompt(state);
-      } else if (consent === "no") {
-        state.completed = true;
-        state.consent = false;
-        reply = "No problem. I will not save an intake record. If you need help, you can ask a general question.";
-      } else {
-        state.consent = true;
-        const question = await nextIntakeQuestion(state);
-        state.pendingCode = question?.code || "recap";
-        reply = await intakePrompt(state);
-      }
-    } else if (state.pendingCode === "recap") {
-      const confirmed = parseYesNo(intakeContent);
-      if (!confirmed) {
-        reply = "Please answer yes or no. " + await intakePrompt(state);
-      } else {
-        state.confirmed = confirmed === "yes";
-        state.completed = true;
-        shouldSaveQuestionnaire = state.confirmed && pgReady;
-        reply = state.confirmed
-          ? "Thank you. Your intake has been completed and submitted to the care team for review."
-          : "Thank you. Your information needs review by the care team before it is finalized.";
-      }
-    } else {
-      const questions = Array.isArray(state.questions)
-        ? state.questions
-        : await readQuestions();
-      const question = questions.find((item) => item.code === state.pendingCode);
-      const answer = question ? await normalizeDbAnswer(question, intakeContent) : null;
-      if (!answer) {
-        state.retries = Number(state.retries || 0) + 1;
-        if (state.retries > 2) {
-          if (question) state.skipped.push(question.code);
-          state.retries = 0;
-        } else {
-          reply = "I did not catch that clearly. " + await intakePrompt(state);
-        }
-      } else {
-        state.retries = 0;
-        state.answers[question.code] = answer;
-      }
-      if (!reply) {
-        const nextQuestion = await nextIntakeQuestion(state);
-        state.pendingCode = nextQuestion?.code || "recap";
-        reply = await intakePrompt(state);
-      }
-    }
-
-    try {
-      reply = await translateReply(reply, configuredAssistantLanguage(configuration), configuration);
-    } catch (error) {
-      await ApiLog.create({
-        provider: "openai",
-        endpoint: "responses.translate_reply",
-        statusCode: 502,
-        latencyMs: 0,
-        error: error.message,
-      });
-      return res.status(502).json({ message: "I could not translate my reply. Please try again." });
-    }
-    if (shouldSaveQuestionnaire) {
-      try {
-        await saveQuestionnaire({
-          callId: null,
-          from: state.answers.A05?.text || "",
-          dataConsent: true,
-          confirmed: true,
-          answers: state.answers,
-          source: "ai_widget",
-          extraNotes: "Collected through the embeddable AI voice/text intake widget.",
-          custom: [],
-          skipped: state.skipped,
-        });
-      } catch (error) {
-        await SecurityLog.create({
-          eventType: "intake_save_failed",
-          severity: "error",
-          origin,
-          details: { widgetId: widget.id, error: error.message },
-        });
-        return res.status(500).json({ message: "The intake could not be saved. Please try again." });
-      }
-    }
-    await conversation.update({ intakeState: state });
-    await Message.create({
-      conversationId: conversation.id,
-      role: "user",
-      content,
-      idempotencyKey: idempotencyKey || null,
-    });
-    if (shouldPersistVoiceAssistantReply(fromVoice, state)) {
-      await Message.create({
-        conversationId: conversation.id,
-        role: "assistant",
-        content: reply,
-      });
-    }
-    await UsageLog.create({
-      assistantId: widget.assistantId,
-      widgetId: widget.id,
-      eventType: "intake_message",
-    });
-    res.set("Access-Control-Allow-Origin", origin);
-    res.set("Cache-Control", "no-store");
-    return res.json({ message: reply, intake: { completed: state.completed, pendingCode: state.pendingCode } });
-  }
   if (!openaiClient) {
     return res.status(503).json({ message: "OpenAI is not configured on the server." });
   }
@@ -1357,16 +1045,16 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
     const assistant = await Assistant.findByPk(widget.assistantId, {
       include: [{ model: AssistantConfiguration, as: "configuration" }],
     });
-    const storedIntakeState = lockAssignedLanguage(
+    const storedConversationState = lockAssignedLanguage(
       voiceSession.conversation.intakeState,
       assistant?.configuration,
     );
     if (!voiceSession.conversation.intakeState?.assignedLanguage) {
-      await voiceSession.conversation.update({ intakeState: storedIntakeState });
+      await voiceSession.conversation.update({ intakeState: storedConversationState });
     }
     const configuration = conversationConfiguration(
       assistant?.configuration,
-      storedIntakeState,
+      storedConversationState,
     );
     const session = buildRealtimeVoiceSession(configuration);
     if (voiceSession.conversation.kind !== "voice") {
@@ -1425,56 +1113,17 @@ app.get("/widget/loader.js", (_req, res) => {
   res.sendFile(path.join(publicWidgetDir, "loader.js"));
 });
 
-const intakeSessions = new Map();
-const INTAKE_MAX_RETRIES = 2;
+const callSessions = new Map();
+const MAX_SPEECH_RETRIES = 2;
+const MAX_CALL_TURNS = 20;
+const CALL_END_PATTERN = /\b(goodbye|bye|that'?s all|that is all|nothing else|no thanks|no thank you|hang ?up)\b/i;
 
-function buildIntakeSteps(settings, questions = []) {
-  const steps = [
-    {
-      key: "consent",
-      prompt:
-        "I would like to save a few details so our care team can follow up. Is that okay? Please say yes or no.",
-    },
-    { key: "patientName", prompt: "May I have your full name, please?" },
-    {
-      key: "phoneNumber",
-      prompt: "What is the best phone number to reach you at?",
-    },
-  ];
-
-  if (settings.clinics.length) {
-    steps.push({
-      key: "clinic",
-      prompt: `Which clinic would you like to visit: ${settings.clinics.join(" or ")}?`,
-    });
-  }
-
-  steps.push(
-    { key: "reason", prompt: "What is the reason for your call?" },
-    {
-      key: "preferredTime",
-      prompt: "When would you prefer us to contact you or see you?",
-    },
-  );
-
-  for (const question of questions) {
-    if (question?.prompt?.trim()) {
-      steps.push({ key: "custom", prompt: question.prompt.trim() });
-    }
-  }
-
-  return steps;
-}
-
-function buildIntakeTwiml(
-  prompt,
-  { baseUrl, step, retry },
-) {
+function buildConversationTwiml(prompt, { baseUrl, retry }) {
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const response = new VoiceResponse();
   const gather = response.gather({
     input: "speech",
-    action: `${baseUrl}/api/voice/twilio/intake?step=${step}&retry=${retry}`,
+    action: `${baseUrl}/api/voice/twilio/converse?retry=${retry}`,
     method: "POST",
     speechTimeout: "auto",
     timeout: 5,
@@ -1715,9 +1364,6 @@ app.post("/api/receptionist/questions", requireAuth, async (req, res) => {
 app.post("/api/voice/twilio/incoming", async (req, res) => {
   const from = req.body?.From || "Unknown caller";
   const callId = req.body?.CallSid || `call-${Date.now()}`;
-  const questions = Array.isArray(req.body?.questions)
-    ? req.body.questions
-    : receptionistQuestions;
   const settings = await readReceptionistSettings();
 
   res.type("text/xml");
@@ -1755,35 +1401,32 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
   await insertInboundCall({
     id: callId,
     from,
-    outcome: "Intake in progress",
+    outcome: "Call in progress",
     kind: "handled",
     message,
-    summary:
-      "Incoming call answered by the AI receptionist. The AI is collecting intake details.",
+    summary: "Incoming call answered by the AI receptionist.",
     summaryGeneratedBy: "in_progress",
   });
 
-  const steps = buildIntakeSteps(settings, questions);
   const baseUrl = publicBaseUrl(req);
-  const consentPrompt = `${message} ${steps[0].prompt}`;
   const session = {
     from,
     startedAt: Date.now(),
-    steps,
-    answers: {},
-    customAnswers: [],
-    transcript: [["AI receptionist", consentPrompt]],
-    record: false,
+    transcript: [["AI receptionist", message]],
     baseUrl,
+    previousResponseId: null,
+    turns: 0,
   };
-  intakeSessions.set(callId, session);
+  callSessions.set(callId, session);
   await saveCallProgress(callId, session);
-  res.send(buildIntakeTwiml(consentPrompt, { ...session, step: 0, retry: 0 }));
+  res.send(buildConversationTwiml(message, { baseUrl, retry: 0 }));
 });
 
-app.post("/api/voice/twilio/intake", async (req, res) => {
+// Drives a free-form AI conversation for the call, following the assistant's VMA
+// script and instructions instead of a fixed step-by-step questionnaire.
+app.post("/api/voice/twilio/converse", async (req, res) => {
   const callId = req.body?.CallSid;
-  const session = intakeSessions.get(callId);
+  const session = callSessions.get(callId);
   res.type("text/xml");
 
   if (!session) {
@@ -1794,78 +1437,83 @@ app.post("/api/voice/twilio/intake", async (req, res) => {
     );
   }
 
-  const step = Number(req.query.step) || 0;
   const retry = Number(req.query.retry) || 0;
-  const isConfirmStep = step >= session.steps.length;
-  const current = isConfirmStep ? null : session.steps[step];
-  const prompt = isConfirmStep ? buildRecapPrompt(session) : current.prompt;
   const speech = String(req.body?.SpeechResult || "").trim();
+  const lastPrompt =
+    session.transcript[session.transcript.length - 1]?.[1] ||
+    "Could you repeat that, please?";
 
-  if (!speech && retry < INTAKE_MAX_RETRIES) {
+  if (!speech && retry < MAX_SPEECH_RETRIES) {
     return res.send(
-      buildIntakeTwiml(prompt, { ...session, step, retry: retry + 1 }),
+      buildConversationTwiml(lastPrompt, { baseUrl: session.baseUrl, retry: retry + 1 }),
     );
   }
 
-  if (speech) {
-    session.transcript.push(["Caller", speech]);
-  }
-
-  if (isConfirmStep) {
-    const confirmed = isAffirmative(speech);
-    intakeSessions.delete(callId);
-    await finalizeAiCall(callId, session, {
-      confirmed,
-      saveIntake: true,
-      outcome: "Intake captured",
-    });
+  if (!speech) {
+    callSessions.delete(callId);
+    await finalizeAiCall(callId, session, { outcome: "Call ended early" });
     return res.send(
       buildClosingTwiml(
-        confirmed
-          ? "Thank you. Your details have been sent to our care team, and they will be in touch. Goodbye."
-          : "Thank you. Our care team will review your details and call you back to confirm them. Goodbye.",
+        "I'm having trouble hearing you. Please call back, and our care team will be glad to help. Goodbye.",
       ),
     );
   }
 
-  if (current.key === "consent") {
-    if (!speech || /\b(no|nope|don't|do not)\b/i.test(speech)) {
-      intakeSessions.delete(callId);
-      await finalizeAiCall(callId, session, {
-        saveIntake: false,
-        outcome: "Intake declined",
-      });
-      return res.send(
-        buildClosingTwiml(
-          "No problem. Thank you for calling. Our care team can help you by phone during business hours.",
-        ),
-      );
-    }
-  } else if (current.key === "custom") {
-    session.customAnswers.push({ question: current.prompt, answer: speech });
-  } else if (speech) {
-    session.answers[current.key] = speech;
+  session.transcript.push(["Caller", speech]);
+
+  if (CALL_END_PATTERN.test(speech) || session.turns >= MAX_CALL_TURNS) {
+    callSessions.delete(callId);
+    await finalizeAiCall(callId, session, { outcome: "Call completed" });
+    return res.send(
+      buildClosingTwiml("Thank you for calling. Have a great day. Goodbye."),
+    );
   }
 
-  const next = step + 1;
-  const nextPrompt =
-    next < session.steps.length
-      ? session.steps[next].prompt
-      : buildRecapPrompt(session);
-  session.transcript.push(["AI receptionist", nextPrompt]);
+  if (!openaiClient) {
+    callSessions.delete(callId);
+    await finalizeAiCall(callId, session, { outcome: "Call ended early" });
+    return res.send(
+      buildClosingTwiml(
+        "I'm sorry, I'm unable to continue right now. Our care team will follow up with you. Goodbye.",
+      ),
+    );
+  }
+
+  let reply;
+  try {
+    const response = await openaiClient.responses.create({
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+      instructions: DEFAULT_VMA_INSTRUCTIONS,
+      input: speech,
+      max_output_tokens: 600,
+      temperature: 0.7,
+      ...(session.previousResponseId
+        ? { previous_response_id: session.previousResponseId }
+        : {}),
+    });
+    reply = response.output_text?.trim();
+    session.previousResponseId = response.id || session.previousResponseId;
+  } catch (error) {
+    console.warn("OpenAI call conversation failed:", error.message);
+  }
+  if (!reply) {
+    reply = "I'm sorry, could you say that again?";
+  }
+
+  session.turns += 1;
+  session.transcript.push(["AI receptionist", reply]);
   await saveCallProgress(callId, session);
-  res.send(buildIntakeTwiml(nextPrompt, { ...session, step: next, retry: 0 }));
+  res.send(buildConversationTwiml(reply, { baseUrl: session.baseUrl, retry: 0 }));
 });
 
 app.post("/api/voice/twilio/status", async (req, res) => {
   const { CallSid, CallStatus, CallDuration } = req.body || {};
 
   if (CallStatus === "completed" && CallSid) {
-    const session = intakeSessions.get(CallSid);
+    const session = callSessions.get(CallSid);
     if (session) {
-      intakeSessions.delete(CallSid);
+      callSessions.delete(CallSid);
       await finalizeAiCall(CallSid, session, {
-        saveIntake: Object.keys(session.answers).length > 0,
         outcome: "Call ended early",
         duration: CallDuration,
       });
@@ -1904,77 +1552,6 @@ app.put("/api/receptionist/settings", requireAuth, async (req, res) => {
   } catch (error) {
     console.error("Could not save receptionist settings:", error.message);
     res.status(500).json({ message: "Could not save receptionist settings." });
-  }
-});
-
-app.get("/api/receptionist/intake/latest", requireAuth, async (_req, res) => {
-  if (!pgReady) {
-    return res.json(null);
-  }
-
-  try {
-    const row = await IntakeRecord.findOne({
-      include: Patient,
-      order: [["id", "DESC"]],
-    });
-    if (!row) {
-      return res.json(null);
-    }
-
-    res.json({
-      id: row.id,
-      patientName: [row.Patient?.firstName, row.Patient?.lastName]
-        .filter(Boolean)
-        .join(" "),
-      phoneNumber: row.contactPhone,
-      reason: row.chiefComplaint,
-      preferredTime: row.preferredAppointment,
-      notes: row.additionalNotes,
-      source: row.source,
-      callId: row.callId,
-      savedAt: new Date(row.createdAt).toISOString(),
-    });
-  } catch (error) {
-    console.error("Could not read intake submissions:", error.message);
-    res.status(500).json({ message: "Could not read intake submissions." });
-  }
-});
-
-app.post("/api/receptionist/intake", requireAuth, async (req, res) => {
-  let intake;
-  try {
-    intake = sanitizeIntake(req.body || {});
-  } catch (error) {
-    return res.status(400).json({ message: error.message });
-  }
-
-  if (!pgReady) {
-    return res
-      .status(503)
-      .json({ message: "PostgreSQL is not connected. The intake was not saved." });
-  }
-
-  try {
-    await saveLiveIntake(
-      null,
-      {
-        from: intake.phoneNumber,
-        answers: {
-          patientName: intake.patientName,
-          phoneNumber: intake.phoneNumber,
-          reason: intake.reason,
-          preferredTime: intake.preferredTime,
-        },
-        customAnswers: [],
-        notes: intake.notes,
-      },
-      null,
-      "manual",
-    );
-    res.status(201).json({ ...intake, savedAt: new Date().toISOString() });
-  } catch (error) {
-    console.error("Could not save intake submission:", error.message);
-    res.status(500).json({ message: "Could not save the intake." });
   }
 });
 
@@ -2116,26 +1693,6 @@ function mergeSettingsPatch(current, body) {
   return next;
 }
 
-function sanitizeIntake(body) {
-  if (body.consent !== true) {
-    throw new Error("Confirm consent before saving the intake questionnaire.");
-  }
-
-  const reason = optionalText(body.reason, "Call reason", 160);
-  if (!reason) {
-    throw new Error("Call reason is required.");
-  }
-
-  next.recordingEnabled = false;
-  return {
-    patientName: optionalText(body.patientName, "Patient name", 120),
-    phoneNumber: optionalText(body.phoneNumber, "Phone number", 40),
-    reason,
-    preferredTime: optionalText(body.preferredTime, "Preferred callback time", 40),
-    notes: optionalText(body.notes, "Notes", 2000),
-  };
-}
-
 async function readReceptionistSettings() {
   const row = pgReady ? await ReceptionistSetting.findByPk(1) : null;
   if (!row) {
@@ -2180,51 +1737,15 @@ function isWithinBusinessHours(settings, now) {
   );
 }
 
-function buildRecapPrompt(session) {
-  const { answers } = session;
-  const details = [
-    `Your name is ${answers.patientName || "not given"}.`,
-    `Your phone number is ${answers.phoneNumber || session.from || "not given"}.`,
-    answers.clinic ? `You would like to visit ${answers.clinic}.` : null,
-    `The reason for your call is ${answers.reason || "not given"}.`,
-    `You would prefer ${answers.preferredTime || "no particular time"}.`,
-  ].filter(Boolean);
-  return `Let me confirm the details. ${details.join(" ")} Is that correct? Please say yes or no.`;
+function buildTemplateSummary(session) {
+  const transcriptText = session.transcript
+    .map(([speaker, text]) => `${speaker}: ${text}`)
+    .join("\n");
+  return `Caller: ${session.from}\n\nConversation:\n${transcriptText}`;
 }
 
-function isAffirmative(speech) {
-  if (!speech || /\b(no|nope|not|wrong|incorrect)\b/i.test(speech)) {
-    return false;
-  }
-  return /\b(yes|yeah|yep|correct|right|that's right|sure|okay)\b/i.test(speech);
-}
-
-function confirmationLabel(confirmed) {
-  if (confirmed === true) return "Yes";
-  if (confirmed === false) return "No";
-  return "Not asked";
-}
-
-function buildTemplateSummary(session, confirmed) {
-  const { answers, customAnswers } = session;
-  const lines = [
-    `Caller: ${answers.patientName || "not given"} (${answers.phoneNumber || session.from || "no number"})`,
-    `Reason: ${answers.reason || "not given"}`,
-  ];
-  if (answers.clinic) {
-    lines.push(`Clinic: ${answers.clinic}`);
-  }
-  lines.push(`Preferred time: ${answers.preferredTime || "not given"}`);
-  for (const { question, answer } of customAnswers) {
-    lines.push(`${question} ${answer || "(no answer)"}`);
-  }
-  lines.push(`Confirmed by caller: ${confirmationLabel(confirmed)}`);
-  lines.push("Follow-up: care team to review the intake details.");
-  return lines.join("\n");
-}
-
-async function generateCallSummary(session, confirmed) {
-  const template = buildTemplateSummary(session, confirmed);
+async function generateCallSummary(session) {
+  const template = buildTemplateSummary(session);
   if (!openaiClient) {
     return { text: template, generatedBy: "template" };
   }
@@ -2239,15 +1760,11 @@ async function generateCallSummary(session, confirmed) {
         {
           role: "system",
           content:
-            "You summarize clinic receptionist phone calls for the care team. Write a short structured summary using these labelled lines: Caller, Reason, Clinic, Preferred time, Questionnaire, Confirmed by caller, Follow-up. Write 'not given' for unknown items. Do not give medical advice.",
+            "You summarize clinic receptionist phone calls for the care team. Write a short structured summary using these labelled lines: Caller, Reason, Follow-up. Write 'not given' for unknown items. Do not give medical advice.",
         },
         {
           role: "user",
-          content: `Collected answers: ${JSON.stringify({
-            ...session.answers,
-            customAnswers: session.customAnswers,
-            confirmedByCaller: confirmationLabel(confirmed),
-          })}\n\nTranscript:\n${transcriptText}`,
+          content: `Transcript:\n${transcriptText}`,
         },
       ],
     });
@@ -2290,29 +1807,15 @@ async function saveCallProgress(callId, session) {
   );
 }
 
-async function finalizeAiCall(
-  callId,
-  session,
-  { confirmed = null, saveIntake, outcome, duration },
-) {
+async function finalizeAiCall(callId, session, { outcome, duration }) {
   if (!pgReady) {
     console.warn("PostgreSQL is not connected. The AI call was not saved.");
     return;
   }
 
-  const { text, generatedBy } = await generateCallSummary(session, confirmed);
-  if (saveIntake) {
-    try {
-      await saveLiveIntake(callId, session, confirmed);
-    } catch (error) {
-      console.warn("Could not save the intake to PostgreSQL:", error.message);
-    }
-  }
+  const { text, generatedBy } = await generateCallSummary(session);
   await saveCallProgress(callId, session);
-  const update = {
-    reason: (session.answers.reason || "Reason not given on the call").slice(0, 160),
-    outcome,
-  };
+  const update = { outcome };
   if (duration) {
     update.duration = formatDuration(duration);
   }
@@ -2421,7 +1924,7 @@ async function readCalls() {
         id: `voice-${session.id}`,
         caller: "Website voice caller",
         clinic: conversation.widget?.name || "AI widget",
-        reason: conversation.intakeState?.completed ? "Voice intake" : "Website voice conversation",
+        reason: "Website voice conversation",
         outcome: "Completed",
         kind: "handled",
         duration: formatDuration(durationSeconds),
@@ -2432,7 +1935,7 @@ async function readCalls() {
           message.content,
         ]),
         summary: messages.length
-          ? "Voice widget conversation. Review the transcript and questionnaire details before clinical use."
+          ? "Voice widget conversation. Review the transcript before clinical use."
           : "No transcribed speech was saved for this voice session.",
         recordingUrl: null,
       };
@@ -2560,9 +2063,9 @@ if (IS_PRODUCTION) {
 
 export {
   app,
-  buildIntakeTwiml,
+  buildConversationTwiml,
   buildRealtimeVoiceSession,
-  cloneIntakeState,
+  cloneConversationState,
   conversationConfiguration,
   lockAssignedLanguage,
   normalizeSdpOffer,

@@ -43,7 +43,6 @@ For potentially life-threatening symptoms, including severe chest pain, difficul
 - Verify patient information before submitting requests.
 - Protect confidentiality and do not disclose information to unauthorized individuals.
 - Do not give medical advice beyond safe general administrative and preparation information.
-- Follow the configured questionnaire when intake collection is enabled.
 
 ## Closing Statement
 Close warmly by thanking the patient for contacting the clinic and inviting them to reach out again if needed.`;

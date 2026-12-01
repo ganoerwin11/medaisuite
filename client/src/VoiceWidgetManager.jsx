@@ -35,7 +35,6 @@ const EMPTY_ASSISTANT_DRAFT = {
   model: "gpt-4o-mini",
   voice: "alloy",
   language: "en",
-  intakeEnabled: true,
   instructions: "",
 };
 
@@ -53,7 +52,6 @@ export function VoiceWidgetManager({ onToast }) {
   const [selectedWidgetId, setSelectedWidgetId] = useState("");
   const [widgetDraft, setWidgetDraft] = useState(null);
   const [savingWidget, setSavingWidget] = useState(false);
-  const [intakeEnabled, setIntakeEnabled] = useState(true);
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [assistantDraft, setAssistantDraft] = useState(EMPTY_ASSISTANT_DRAFT);
   const [defaultInstructions, setDefaultInstructions] = useState("");
@@ -104,7 +102,6 @@ export function VoiceWidgetManager({ onToast }) {
           model: selected.configuration?.model || "gpt-4o-mini",
           voice: selected.configuration?.voice || "alloy",
           language: selected.configuration?.language || "en",
-          intakeEnabled: selected.configuration?.intakeEnabled !== false,
           instructions: selected.configuration?.instructions || defaults.instructions || "",
         });
       }
@@ -125,7 +122,7 @@ export function VoiceWidgetManager({ onToast }) {
       body: JSON.stringify({
         name: assistantName,
         description: "",
-        configuration: { instructions, welcomeMessage: "How can I help you today?", intakeEnabled, language },
+        configuration: { instructions, welcomeMessage: "How can I help you today?", language },
       }),
     });
     const body = await response.json();
@@ -280,7 +277,6 @@ export function VoiceWidgetManager({ onToast }) {
       model: assistant.configuration?.model || "gpt-4o-mini",
       voice: assistant.configuration?.voice || "alloy",
       language: assistant.configuration?.language || "en",
-      intakeEnabled: assistant.configuration?.intakeEnabled !== false,
       instructions: assistant.configuration?.instructions || defaultInstructions,
     });
   }
@@ -307,7 +303,6 @@ export function VoiceWidgetManager({ onToast }) {
             model: assistantDraft.model,
             voice: assistantDraft.voice,
             language: assistantDraft.language,
-            intakeEnabled: assistantDraft.intakeEnabled,
             instructions: assistantDraft.instructions,
           },
         }),
@@ -405,11 +400,6 @@ export function VoiceWidgetManager({ onToast }) {
             <label className="assistant-field">
               <span>Instructions <small>Optional</small></span>
               <textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Describe how your assistant should respond..." rows={4} />
-            </label>
-            <label className="assistant-checkbox">
-              <input type="checkbox" checked={intakeEnabled} onChange={(event) => setIntakeEnabled(event.target.checked)} />
-              <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
-              <span><strong>Enable patient intake</strong><small>Allow the assistant to collect intake details.</small></span>
             </label>
             <button className="assistant-primary-button" type="submit"><Plus aria-hidden="true" /> Create assistant</button>
           </form>
@@ -519,11 +509,6 @@ export function VoiceWidgetManager({ onToast }) {
                   <input type="checkbox" checked={assistantDraft.active} onChange={(event) => updateAssistantDraft("active", event.target.checked)} />
                   <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
                   <span><strong>Assistant active</strong><small>Allow assigned widgets to use this assistant.</small></span>
-                </label>
-                <label className="assistant-checkbox assistant-manage-checkbox">
-                  <input type="checkbox" checked={assistantDraft.intakeEnabled} onChange={(event) => updateAssistantDraft("intakeEnabled", event.target.checked)} />
-                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
-                  <span><strong>Patient intake</strong><small>Run the configured questionnaire in this assistant.</small></span>
                 </label>
               </div>
               <label className="assistant-field">

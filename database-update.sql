@@ -27,4 +27,10 @@ WHERE
   "recording_url" IS NOT NULL
   OR "recording_consent" IS NOT NULL;
 
+-- Patient intake/questionnaire collection has been removed from the AI widget and
+-- Twilio call flows. Clear previously saved intake submissions and answers; the
+-- "questionnaire_questions" (Question Setup) list is kept intact.
+DELETE FROM "questionnaire_answers";
+DELETE FROM "intake_records";
+
 COMMIT;

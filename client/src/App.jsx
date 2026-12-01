@@ -280,14 +280,6 @@ function Dashboard() {
   const [settings, setSettings] = useState(defaultReceptionistSettings);
   const provider = settings.telephonyProvider;
   const [twilioStatus, setTwilioStatus] = useState({ configured: false });
-  const [questionnaire, setQuestionnaire] = useState({
-    patientName: "",
-    phoneNumber: "",
-    reason: "Appointment request",
-    preferredTime: "",
-    notes: "",
-    consent: false,
-  });
   const [customQuestions, setCustomQuestions] = useState(() => {
     try {
       const savedQuestions = localStorage.getItem("receptionistQuestions");
@@ -303,8 +295,6 @@ function Dashboard() {
       return defaultReceptionistQuestions;
     }
   });
-  const [savedQuestionnaire, setSavedQuestionnaire] = useState(null);
-  const lastIntakeIdRef = useRef(null);
   const [orders, setOrders] = useState(fallbackOrders);
   const [calls, setCalls] = useState(fallbackCalls);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -457,44 +447,6 @@ function Dashboard() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-
-    async function pollLatestIntake() {
-      try {
-        const response = await apiFetch("/api/receptionist/intake/latest");
-        if (!response.ok || !active) return;
-
-        const latest = await response.json();
-        if (!latest || latest.id === lastIntakeIdRef.current) return;
-
-        lastIntakeIdRef.current = latest.id;
-        setSavedQuestionnaire(latest);
-
-        if (latest.source === "ai_call") {
-          setQuestionnaire({
-            patientName: latest.patientName || "",
-            phoneNumber: latest.phoneNumber || "",
-            reason: latest.reason || "",
-            preferredTime: latest.preferredTime || "",
-            notes: latest.notes || "",
-            consent: true,
-          });
-          setToast("The AI captured an intake from a call and filled in the form.");
-        }
-      } catch (error) {
-        console.warn("Could not load the latest intake.", error);
-      }
-    }
-
-    pollLatestIntake();
-    const timer = setInterval(pollLatestIntake, 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-  useEffect(() => {
     if (!toast) return undefined;
     const timeout = window.setTimeout(() => setToast(""), 2600);
     return () => window.clearTimeout(timeout);
@@ -553,39 +505,6 @@ function Dashboard() {
     setToast(
       `${nextProvider === "twilio" ? "Twilio" : "Other provider"} selected. Connect your secure voice backend to enable calling.`,
     );
-  }
-
-  function handleQuestionnaireChange(field, value) {
-    setQuestionnaire((current) => ({
-      ...current,
-      [field]: value,
-    }));
-  }
-
-  async function handleQuestionnaireSubmit(event) {
-    event.preventDefault();
-
-    if (!questionnaire.consent) {
-      setToast("Confirm consent before saving the intake questionnaire.");
-      return;
-    }
-
-    try {
-      const response = await apiFetch("/api/receptionist/intake", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(questionnaire),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.message || "Could not save the intake.");
-      }
-
-      setSavedQuestionnaire(result);
-      setToast("Intake saved to the clinic database.");
-    } catch (error) {
-      setToast(error.message || "Could not save the intake.");
-    }
   }
 
   async function saveSettings(patch) {
@@ -727,15 +646,11 @@ function Dashboard() {
       return;
     }
 
-    const intakeContext = savedQuestionnaire
-      ? `Caller details: Name ${savedQuestionnaire.patientName || "not provided"}; Phone ${savedQuestionnaire.phoneNumber || "not provided"}; Reason: ${savedQuestionnaire.reason}; Preferred time: ${savedQuestionnaire.preferredTime || "not specified"}; Notes: ${savedQuestionnaire.notes || "none"}.`
-      : "No saved intake form was provided.";
-
     const questionPrompt = buildQuestionPromptList();
     const clinicNames = settings.clinics.join(" or ");
     const fullMessage = questionPrompt
-      ? `Hello. This is the AI receptionist for ${clinicNames}. ${intakeContext} I will ask the caller the following questions: ${questionPrompt}. We are testing the live Twilio voice connection.`
-      : `Hello. This is the AI receptionist for ${clinicNames}. ${intakeContext} We are testing the live Twilio voice connection.`;
+      ? `Hello. This is the AI receptionist for ${clinicNames}. I will ask the caller the following questions: ${questionPrompt}. We are testing the live Twilio voice connection.`
+      : `Hello. This is the AI receptionist for ${clinicNames}. We are testing the live Twilio voice connection.`;
 
     try {
       const response = await apiFetch("/api/voice/twilio/call", {
@@ -901,8 +816,6 @@ function Dashboard() {
             provider={provider}
             settings={settings}
             twilioConfigured={twilioStatus.configured}
-            questionnaire={questionnaire}
-            savedQuestionnaire={savedQuestionnaire}
             callFilter={callFilter}
             calls={filteredCalls}
             selectedCall={selectedCall}
@@ -916,8 +829,6 @@ function Dashboard() {
             onClinicAdd={addClinic}
             onClinicRemove={removeClinic}
             onClinicsSave={saveClinics}
-            onQuestionnaireChange={handleQuestionnaireChange}
-            onQuestionnaireSubmit={handleQuestionnaireSubmit}
             onEnabledChange={(event) =>
               saveSettings({ enabled: event.target.checked })
             }
@@ -1503,8 +1414,6 @@ function Receptionist({
   provider,
   settings,
   twilioConfigured,
-  questionnaire,
-  savedQuestionnaire,
   callFilter,
   calls: visibleCalls,
   selectedCall,
@@ -1516,8 +1425,6 @@ function Receptionist({
   onClinicAdd,
   onClinicRemove,
   onClinicsSave,
-  onQuestionnaireChange,
-  onQuestionnaireSubmit,
   onEnabledChange,
   onCallFilter,
   onSelectCall,
@@ -1785,107 +1692,6 @@ function Receptionist({
               <span className="call-type">Text transcript only</span>
             </ConfigRow>
           </div>
-          <form className="questionnaire-form" onSubmit={onQuestionnaireSubmit}>
-            <div className="panel-head questionnaire-head">
-              <div>
-                <h2 className="panel-title">Call intake questionnaire</h2>
-                <p className="panel-subtitle">
-                  Capture key caller details before a later AI voice handoff
-                </p>
-              </div>
-              <span className="call-type">For later</span>
-            </div>
-            <div className="questionnaire-grid">
-              <label>
-                <span>Patient name</span>
-                <input
-                  type="text"
-                  value={questionnaire.patientName}
-                  onChange={(event) =>
-                    onQuestionnaireChange("patientName", event.target.value)
-                  }
-                  placeholder="Jane Doe"
-                />
-              </label>
-              <label>
-                <span>Phone number</span>
-                <input
-                  type="tel"
-                  value={questionnaire.phoneNumber}
-                  onChange={(event) =>
-                    onQuestionnaireChange("phoneNumber", event.target.value)
-                  }
-                  placeholder="(555) 010-2040"
-                />
-              </label>
-              <label>
-                <span>Call reason</span>
-                <select
-                  value={questionnaire.reason}
-                  onChange={(event) =>
-                    onQuestionnaireChange("reason", event.target.value)
-                  }
-                >
-                  <option>Appointment request</option>
-                  <option>Prescription refill</option>
-                  <option>Billing question</option>
-                  <option>Insurance question</option>
-                  <option>Urgent symptom concern</option>
-                  <option>General clinic question</option>
-                </select>
-              </label>
-              <label>
-                <span>Preferred callback time</span>
-                <input
-                  type="datetime-local"
-                  value={questionnaire.preferredTime}
-                  onChange={(event) =>
-                    onQuestionnaireChange("preferredTime", event.target.value)
-                  }
-                />
-              </label>
-              <label className="full-width">
-                <span>Notes for the AI receptionist</span>
-                <textarea
-                  rows="3"
-                  value={questionnaire.notes}
-                  onChange={(event) =>
-                    onQuestionnaireChange("notes", event.target.value)
-                  }
-                  placeholder="For example: needs a reschedule or wants to ask about insurance coverage."
-                />
-              </label>
-            </div>
-            <div className="questionnaire-actions">
-              <label className="questionnaire-consent">
-                <input
-                  type="checkbox"
-                  checked={questionnaire.consent}
-                  onChange={(event) =>
-                    onQuestionnaireChange("consent", event.target.checked)
-                  }
-                />
-                <span>I confirm this intake is ready for a later AI call.</span>
-              </label>
-              <button type="submit" className="primary-button">
-                Save intake
-              </button>
-            </div>
-            {savedQuestionnaire && (
-              <div className="saved-questionnaire">
-                <strong>
-                  {savedQuestionnaire.source === "ai_call"
-                    ? "Saved by AI from call"
-                    : "Saved"}
-                </strong>
-                <span>
-                  {savedQuestionnaire.patientName || "Caller"} ·{" "}
-                  {savedQuestionnaire.reason} ·{" "}
-                  {savedQuestionnaire.phoneNumber || "No phone on file"}
-                </span>
-              </div>
-            )}
-          </form>
           <div className="compliance-note">
             <ShieldCheck />
             <span>
