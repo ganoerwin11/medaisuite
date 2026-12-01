@@ -15,6 +15,7 @@ import {
   AssistantConfiguration,
   Call,
   CallTranscript,
+  Clinic,
   Conversation,
   IntakeRecord,
   Message,
@@ -46,6 +47,10 @@ import {
   signToken,
   verifyPassword,
 } from "./auth.js";
+import {
+  registerClinicAvailabilityRoutes,
+  validateTimeRange,
+} from "./clinicAvailability.js";
 
 const app = express();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -353,10 +358,16 @@ async function initializeDatabase() {
         })),
       );
     }
-    await ReceptionistSetting.findOrCreate({
+    const [receptionistSetting] = await ReceptionistSetting.findOrCreate({
       where: { id: 1 },
       defaults: { clinics: defaultClinics },
     });
+    for (const clinicName of receptionistSetting.clinics || []) {
+      const name = String(clinicName || "").trim();
+      if (name) {
+        await Clinic.findOrCreate({ where: { name }, defaults: { name } });
+      }
+    }
     receptionistQuestions = await readQuestions();
     await ensureDefaultAdmin();
 
@@ -1414,6 +1425,8 @@ function requireDatabase(res) {
   return true;
 }
 
+registerClinicAvailabilityRoutes(app, { requireAuth, requireDatabase });
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 app.post("/api/auth/login", async (req, res) => {
@@ -2452,6 +2465,7 @@ export {
   buildRealtimeVoiceSession,
   cloneIntakeState,
   normalizeSdpOffer,
+  validateTimeRange,
 };
 
 if (process.env.NODE_ENV !== "test") {

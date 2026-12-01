@@ -11,6 +11,7 @@ const {
   generateVoiceChatIntro,
   normalizeSdpOffer,
   shouldPersistVoiceAssistantReply,
+  validateTimeRange,
 } = await import("./server.js");
 
 const DEMO_ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@clinic.local";
@@ -370,6 +371,27 @@ test("assistant and widget endpoints are database-aware and remain protected", a
       assert.equal(response.status, 503);
     }
   });
+});
+
+test("clinic availability endpoints require a connected database", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(
+      `http://127.0.0.1:${port}/api/clinics/1/availability?date=2026-12-01`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), {
+      message: "PostgreSQL is not connected.",
+    });
+  });
+});
+
+test("operating time ranges require valid increasing times", () => {
+  assert.equal(validateTimeRange("08:00", "17:00"), true);
+  assert.equal(validateTimeRange("17:00", "08:00"), false);
+  assert.equal(validateTimeRange("8:00", "17:00"), false);
+  assert.equal(validateTimeRange("09:00", "09:00"), false);
 });
 
 test("standalone loader is served without exposing server secrets", async () => {

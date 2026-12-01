@@ -32,6 +32,7 @@ import { useAuth } from "./auth/AuthContext.jsx";
 import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
+import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
 import { Bot } from "lucide-react";
 
 const navigation = [
@@ -45,6 +46,11 @@ const navigation = [
     icon: Headphones,
     view: "receptionist",
     badge: "AI",
+  },
+  {
+    label: "Availability Calendar",
+    icon: CalendarDays,
+    view: "calendar",
   },
   {
     label: "Question Setup",
@@ -887,6 +893,8 @@ function Dashboard() {
           />
         ) : view === "assistants" ? (
           <VoiceWidgetManager onToast={setToast} />
+        ) : view === "calendar" ? (
+          <AvailabilityCalendar onToast={setToast} />
         ) : (
           <Receptionist
             providerAdapter={telephonyAdapter}

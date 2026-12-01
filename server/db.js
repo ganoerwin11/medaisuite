@@ -210,6 +210,69 @@ export const User = sequelize.define(
   { tableName: "users" },
 );
 
+export const Clinic = sequelize.define(
+  "Clinic",
+  {
+    name: { type: DataTypes.STRING(120), allowNull: false, unique: true },
+    location: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
+    contactPhone: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
+    contactEmail: { type: DataTypes.STRING(160), allowNull: false, defaultValue: "" },
+    timezone: {
+      type: DataTypes.STRING(80),
+      allowNull: false,
+      defaultValue: "UTC",
+    },
+    appointmentDuration: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 30,
+    },
+    active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+  },
+  { tableName: "clinics" },
+);
+
+export const ClinicSchedule = sequelize.define(
+  "ClinicSchedule",
+  {
+    dayOfWeek: { type: DataTypes.INTEGER, allowNull: false },
+    openingTime: { type: DataTypes.STRING(5), allowNull: false },
+    closingTime: { type: DataTypes.STRING(5), allowNull: false },
+    breakStart: { type: DataTypes.STRING(5), allowNull: true },
+    breakEnd: { type: DataTypes.STRING(5), allowNull: true },
+    isOpen: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    appointmentDuration: { type: DataTypes.INTEGER, allowNull: true },
+  },
+  {
+    tableName: "clinic_schedules",
+    indexes: [
+      {
+        unique: true,
+        fields: ["clinic_id", "day_of_week"],
+      },
+    ],
+  },
+);
+
+export const ClinicClosure = sequelize.define(
+  "ClinicClosure",
+  {
+    date: { type: DataTypes.DATEONLY, allowNull: false },
+    reason: { type: DataTypes.STRING(200), allowNull: false, defaultValue: "" },
+    type: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: "closure",
+    },
+    startTime: { type: DataTypes.STRING(5), allowNull: true },
+    endTime: { type: DataTypes.STRING(5), allowNull: true },
+  },
+  {
+    tableName: "clinic_closures",
+    indexes: [{ fields: ["clinic_id", "date"] }],
+  },
+);
+
 export const Provider = sequelize.define(
   "Provider",
   {
@@ -234,9 +297,13 @@ export const Appointment = sequelize.define(
   {
     callId: { type: DataTypes.STRING(64), allowNull: true },
     startsAt: { type: DataTypes.DATE, allowNull: true },
+    endsAt: { type: DataTypes.DATE, allowNull: true },
     visitType: { type: DataTypes.STRING(80), allowNull: false, defaultValue: "" },
     requestedTime: { type: DataTypes.STRING(200), allowNull: false, defaultValue: "" },
     status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "Requested" },
+    patientName: { type: DataTypes.STRING(160), allowNull: false, defaultValue: "" },
+    contactPhone: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
+    notes: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
   },
   { tableName: "appointments" },
 );
@@ -388,6 +455,22 @@ Provider.hasMany(Appointment, { foreignKey: "providerId" });
 Appointment.belongsTo(Provider, { foreignKey: "providerId" });
 AvailabilitySlot.hasOne(Appointment, { foreignKey: "slotId" });
 Appointment.belongsTo(AvailabilitySlot, { foreignKey: "slotId" });
+Clinic.hasMany(Provider, { foreignKey: "clinicId", onDelete: "CASCADE" });
+Provider.belongsTo(Clinic, { foreignKey: "clinicId" });
+Clinic.hasMany(Appointment, { foreignKey: "clinicId", onDelete: "CASCADE" });
+Appointment.belongsTo(Clinic, { foreignKey: "clinicId" });
+Clinic.hasMany(ClinicSchedule, {
+  foreignKey: "clinicId",
+  as: "schedules",
+  onDelete: "CASCADE",
+});
+ClinicSchedule.belongsTo(Clinic, { foreignKey: "clinicId", as: "clinic" });
+Clinic.hasMany(ClinicClosure, {
+  foreignKey: "clinicId",
+  as: "closures",
+  onDelete: "CASCADE",
+});
+ClinicClosure.belongsTo(Clinic, { foreignKey: "clinicId", as: "clinic" });
 Call.belongsTo(Patient, { foreignKey: "patientId" });
 
 Assistant.hasOne(AssistantConfiguration, { foreignKey: "assistantId", as: "configuration", onDelete: "CASCADE" });
@@ -431,6 +514,18 @@ export async function connectAndSync() {
   await ensureDatabaseExists();
   await sequelize.authenticate();
   await sequelize.sync();
+  await sequelize.query(`
+    ALTER TABLE "appointments"
+      ADD COLUMN IF NOT EXISTS "clinic_id" INTEGER REFERENCES "clinics"("id") ON DELETE CASCADE,
+      ADD COLUMN IF NOT EXISTS "ends_at" TIMESTAMP WITH TIME ZONE,
+      ADD COLUMN IF NOT EXISTS "patient_name" VARCHAR(160) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "contact_phone" VARCHAR(40) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "notes" TEXT NOT NULL DEFAULT '';
+    ALTER TABLE "providers"
+      ADD COLUMN IF NOT EXISTS "clinic_id" INTEGER REFERENCES "clinics"("id") ON DELETE CASCADE;
+    CREATE INDEX IF NOT EXISTS "appointments_clinic_id_starts_at"
+      ON "appointments" ("clinic_id", "starts_at");
+  `);
   await sequelize.query('DROP TABLE IF EXISTS "voice_recordings"');
   await sequelize.query(
     'UPDATE "receptionist_settings" SET "recording_enabled" = FALSE WHERE "recording_enabled" = TRUE',
