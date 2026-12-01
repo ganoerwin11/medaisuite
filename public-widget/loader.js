@@ -126,6 +126,7 @@
       var voiceSessionCreated = false;
       var voiceSessionUpdateSent = false;
       var voiceSessionConfig = null;
+      var voiceAssignedLanguage = "";
       var voiceSpeechDetected = false;
       var voiceReplyActive = false;
       var voiceReplyQueue = [];
@@ -355,10 +356,18 @@
           ? latestAssistantItem
           : appendMessage(messages, "assistant", "Speaking…");
         voiceReplyItem.classList.add("ai-live");
+        var languageLock = voiceAssignedLanguage
+          ? "Speak only in language code \"" + voiceAssignedLanguage + "\". "
+          : "";
         voiceEvents.send(JSON.stringify({
             type: "response.create",
             response: {
-              instructions: "Read this exact text aloud. Do not add, remove, or change any words: " + JSON.stringify(text),
+              instructions:
+                languageLock +
+                "Read this exact text aloud, verbatim, in the language it is already written in. " +
+                "Do not translate it, paraphrase it, add words, remove words, or change any words. " +
+                "Do not switch to any other language, even if the caller spoke a different language: " +
+                JSON.stringify(text),
               output_modalities: ["audio"],
               max_output_tokens: 2048,
             },
@@ -430,6 +439,7 @@
         voiceSessionCreated = false;
         voiceSessionUpdateSent = false;
         voiceSessionConfig = null;
+        voiceAssignedLanguage = "";
         voiceSpeechDetected = false;
         voiceReplyActive = false;
         voiceReplyQueue = [];
@@ -600,6 +610,11 @@
               throw new Error("The voice service returned invalid session settings.");
             }
             voiceSessionConfig = result.body.session;
+            voiceAssignedLanguage =
+              (voiceSessionConfig.audio &&
+                voiceSessionConfig.audio.input &&
+                voiceSessionConfig.audio.input.transcription &&
+                voiceSessionConfig.audio.input.transcription.language) || "";
             configureVoiceSession();
             await voicePeer.setRemoteDescription({ type: "answer", sdp: result.body.sdp });
           } catch (error) {
