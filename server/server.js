@@ -808,12 +808,36 @@ app.patch("/api/widgets/:id", requireAuth, requireRole("admin"), async (req, res
   if (!requireDatabase(res)) return;
   const widget = await Widget.findByPk(req.params.id);
   if (!widget) return res.status(404).json({ message: "Widget not found." });
+  let assistantId;
+  if (req.body?.assistantId !== undefined) {
+    const assistant = await Assistant.findByPk(req.body.assistantId);
+    if (!assistant) return res.status(400).json({ message: "A valid assistant is required." });
+    assistantId = assistant.id;
+  }
+  if (req.body?.name !== undefined && !String(req.body.name).trim()) {
+    return res.status(400).json({ message: "Widget name is required." });
+  }
+  if (req.body?.title !== undefined && !String(req.body.title).trim()) {
+    return res.status(400).json({ message: "Widget title is required." });
+  }
+  const nextTextEnabled = req.body?.textEnabled === undefined
+    ? widget.textEnabled
+    : Boolean(req.body.textEnabled);
+  const nextVoiceEnabled = req.body?.voiceEnabled === undefined
+    ? widget.voiceEnabled
+    : Boolean(req.body.voiceEnabled);
+  if (!nextTextEnabled && !nextVoiceEnabled) {
+    return res.status(400).json({ message: "Enable text chat or voice chat." });
+  }
   await sequelize.transaction(async (transaction) => {
     const updates = Object.fromEntries(
       widgetFields
         .filter((field) => req.body?.[field] !== undefined)
         .map((field) => [field, req.body[field]]),
     );
+    if (updates.name !== undefined) updates.name = String(updates.name).trim();
+    if (updates.title !== undefined) updates.title = String(updates.title).trim();
+    if (assistantId !== undefined) updates.assistantId = assistantId;
     if (updates.primaryColor) updates.primaryColor = validateColor(updates.primaryColor, "#7c3aed");
     if (updates.secondaryColor) updates.secondaryColor = validateColor(updates.secondaryColor, "#f5f3ff");
     if (updates.buttonColor) updates.buttonColor = validateColor(updates.buttonColor, "#7c3aed");

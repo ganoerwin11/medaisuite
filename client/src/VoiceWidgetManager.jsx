@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
-import { Bot, Check, Code2, Globe2, Plus, RefreshCw, Sparkles } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Code2,
+  Globe2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useAuth } from "./auth/AuthContext.jsx";
 
 const LANGUAGE_OPTIONS = [
@@ -40,6 +50,9 @@ export function VoiceWidgetManager({ onToast }) {
   const [widgetName, setWidgetName] = useState("");
   const [domains, setDomains] = useState("");
   const [embed, setEmbed] = useState("");
+  const [selectedWidgetId, setSelectedWidgetId] = useState("");
+  const [widgetDraft, setWidgetDraft] = useState(null);
+  const [savingWidget, setSavingWidget] = useState(false);
   const [intakeEnabled, setIntakeEnabled] = useState(true);
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [assistantDraft, setAssistantDraft] = useState(EMPTY_ASSISTANT_DRAFT);
@@ -150,16 +163,112 @@ export function VoiceWidgetManager({ onToast }) {
   async function showEmbed(widget) {
     const response = await apiFetch(`/api/widgets/${widget.id}/embed`);
     const body = await response.json();
-    if (response.ok) setEmbed(body.snippet);
+    if (response.ok) {
+      setEmbed(body.snippet);
+    } else {
+      onToast(body.message || "Could not load widget embed code.");
+    }
   }
 
   async function toggleWidget(widget) {
-    await apiFetch(`/api/widgets/${widget.id}`, {
+    const response = await apiFetch(`/api/widgets/${widget.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active: !widget.active }),
     });
-    await load();
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return onToast(body.message || "Could not update widget.");
+    setWidgets((current) => current.map((item) => (item.id === widget.id ? body : item)));
+    if (String(selectedWidgetId) === String(widget.id)) selectWidget(body);
+  }
+
+  function selectWidget(widget) {
+    setSelectedWidgetId(String(widget.id));
+    setWidgetDraft({
+      assistantId: String(widget.assistantId || widget.assistant?.id || ""),
+      name: widget.name || "",
+      title: widget.title || "",
+      welcomeMessage: widget.welcomeMessage || "",
+      primaryColor: widget.primaryColor || "#7c3aed",
+      secondaryColor: widget.secondaryColor || "#f5f3ff",
+      buttonColor: widget.buttonColor || "#7c3aed",
+      position: widget.position || "bottom-right",
+      size: widget.size || "medium",
+      avatarUrl: widget.avatarUrl || "",
+      fontStyle: widget.fontStyle || "Inter, sans-serif",
+      initialOpen: Boolean(widget.initialOpen),
+      voiceEnabled: widget.voiceEnabled !== false,
+      textEnabled: widget.textEnabled !== false,
+      mobileBehavior: widget.mobileBehavior || "responsive",
+      domains: (widget.domains || []).map(({ domain }) => domain).join(", "),
+      active: widget.active !== false,
+    });
+    setEmbed("");
+  }
+
+  function updateWidgetDraft(field, value) {
+    setWidgetDraft((current) => ({ ...current, [field]: value }));
+  }
+
+  async function saveWidget(widget) {
+    if (!widgetDraft.name.trim()) {
+      onToast("Widget name is required.");
+      return;
+    }
+    if (!widgetDraft.title.trim()) {
+      onToast("Display title is required.");
+      return;
+    }
+    if (!widgetDraft.textEnabled && !widgetDraft.voiceEnabled) {
+      onToast("Enable text chat or voice chat.");
+      return;
+    }
+    setSavingWidget(true);
+    try {
+      const response = await apiFetch(`/api/widgets/${widget.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...widgetDraft,
+          assistantId: Number(widgetDraft.assistantId),
+          domains: widgetDraft.domains.split(",").map((domain) => domain.trim()).filter(Boolean),
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || "Could not save widget.");
+      setWidgets((current) => current.map((item) => (item.id === widget.id ? body : item)));
+      selectWidget(body);
+      onToast(`${body.name || widget.name} updated.`);
+    } catch (error) {
+      onToast(error.message || "Could not save widget.");
+    } finally {
+      setSavingWidget(false);
+    }
+  }
+
+  async function regenerateWidgetId(widget) {
+    const response = await apiFetch(`/api/widgets/${widget.id}/regenerate`, { method: "POST" });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return onToast(body.message || "Could not regenerate widget ID.");
+    setWidgets((current) =>
+      current.map((item) => (item.id === widget.id ? { ...item, publicId: body.publicId } : item)),
+    );
+    setEmbed("");
+    onToast("Widget ID regenerated. Update the embed code on your website.");
+  }
+
+  async function deleteWidget(widget) {
+    if (!window.confirm(`Delete "${widget.name}"? Existing embeds will stop working.`)) return;
+    const response = await apiFetch(`/api/widgets/${widget.id}`, { method: "DELETE" });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      return onToast(body.message || "Could not delete widget.");
+    }
+    setWidgets((current) => current.filter((item) => item.id !== widget.id));
+    setSelectedWidgetId("");
+    setWidgetDraft(null);
+    setEmbed("");
+    onToast("Widget deleted.");
   }
 
   function selectAssistant(assistant) {
@@ -452,12 +561,13 @@ export function VoiceWidgetManager({ onToast }) {
             <table className="assistant-table">
               <thead><tr><th>Widget</th><th>Public ID</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>{widgets.map((widget) => (
-                <tr key={widget.id}>
+                <tr key={widget.id} className={String(widget.id) === selectedWidgetId ? "is-selected" : ""}>
                   <td><span className="assistant-widget-name"><Code2 aria-hidden="true" />{widget.name}</span></td>
                   <td><code className="assistant-public-id">{widget.publicId}</code></td>
                   <td><span className={`assistant-status${widget.active ? " is-active" : ""}`}>{widget.active ? "Active" : "Disabled"}</span></td>
                   <td>
                     <div className="assistant-row-actions">
+                      <button className="assistant-table-action" type="button" onClick={() => selectWidget(widget)}>Manage</button>
                       <button className="assistant-table-action" type="button" onClick={() => showEmbed(widget)}><Code2 aria-hidden="true" /> Embed</button>
                       <button className="assistant-table-action secondary" type="button" onClick={() => toggleWidget(widget)}>{widget.active ? "Disable" : "Enable"}</button>
                     </div>
@@ -473,6 +583,116 @@ export function VoiceWidgetManager({ onToast }) {
             <textarea readOnly value={embed} rows={5} aria-label="Widget embed code" />
           </label>
         )}
+        {(() => {
+          const selectedWidget = widgets.find((widget) => String(widget.id) === selectedWidgetId);
+          if (!selectedWidget || !widgetDraft) return null;
+          return (
+            <div className="assistant-widget-editor">
+              <div className="assistant-list-heading">
+                <div><h2>Manage {selectedWidget.name}</h2><p>Customize the widget, channels, and authorized domains.</p></div>
+                <code className="assistant-public-id">{selectedWidget.publicId}</code>
+              </div>
+              <div className="assistant-manage-grid">
+                <label className="assistant-field">
+                  <span>Widget name</span>
+                  <input value={widgetDraft.name} onChange={(event) => updateWidgetDraft("name", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Display title</span>
+                  <input value={widgetDraft.title} onChange={(event) => updateWidgetDraft("title", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Assistant</span>
+                  <select value={widgetDraft.assistantId} onChange={(event) => updateWidgetDraft("assistantId", event.target.value)}>
+                    {assistants.map((assistant) => <option key={assistant.id} value={assistant.id}>{assistant.name}</option>)}
+                  </select>
+                </label>
+                <label className="assistant-field">
+                  <span>Position</span>
+                  <select value={widgetDraft.position} onChange={(event) => updateWidgetDraft("position", event.target.value)}>
+                    <option value="bottom-right">Bottom right</option>
+                    <option value="bottom-left">Bottom left</option>
+                  </select>
+                </label>
+                <label className="assistant-field">
+                  <span>Size</span>
+                  <select value={widgetDraft.size} onChange={(event) => updateWidgetDraft("size", event.target.value)}>
+                    <option value="small">Small</option>
+                    <option value="medium">Medium</option>
+                    <option value="large">Large</option>
+                  </select>
+                </label>
+                <label className="assistant-field">
+                  <span>Mobile behavior</span>
+                  <select value={widgetDraft.mobileBehavior} onChange={(event) => updateWidgetDraft("mobileBehavior", event.target.value)}>
+                    <option value="responsive">Responsive</option>
+                    <option value="fullscreen">Full screen</option>
+                    <option value="compact">Compact</option>
+                  </select>
+                </label>
+                <label className="assistant-field">
+                  <span>Primary color</span>
+                  <input type="color" value={widgetDraft.primaryColor} onChange={(event) => updateWidgetDraft("primaryColor", event.target.value)} aria-label="Primary color" />
+                </label>
+                <label className="assistant-field">
+                  <span>Background color</span>
+                  <input type="color" value={widgetDraft.secondaryColor} onChange={(event) => updateWidgetDraft("secondaryColor", event.target.value)} aria-label="Background color" />
+                </label>
+                <label className="assistant-field">
+                  <span>Button color</span>
+                  <input type="color" value={widgetDraft.buttonColor} onChange={(event) => updateWidgetDraft("buttonColor", event.target.value)} aria-label="Button color" />
+                </label>
+                <label className="assistant-field">
+                  <span>Font</span>
+                  <input value={widgetDraft.fontStyle} onChange={(event) => updateWidgetDraft("fontStyle", event.target.value)} />
+                </label>
+                <label className="assistant-field">
+                  <span>Avatar URL <small>Optional</small></span>
+                  <input type="url" value={widgetDraft.avatarUrl} onChange={(event) => updateWidgetDraft("avatarUrl", event.target.value)} placeholder="https://example.com/avatar.png" />
+                </label>
+                <label className="assistant-field">
+                  <span>Authorized domains</span>
+                  <input value={widgetDraft.domains} onChange={(event) => updateWidgetDraft("domains", event.target.value)} placeholder="example.com, clinic.org" />
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={widgetDraft.textEnabled} onChange={(event) => updateWidgetDraft("textEnabled", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Text chat</strong><small>Allow visitors to send written messages.</small></span>
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={widgetDraft.voiceEnabled} onChange={(event) => updateWidgetDraft("voiceEnabled", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Voice chat</strong><small>Allow visitors to speak to the assistant.</small></span>
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={widgetDraft.initialOpen} onChange={(event) => updateWidgetDraft("initialOpen", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Open on load</strong><small>Display the widget panel when the page opens.</small></span>
+                </label>
+                <label className="assistant-checkbox assistant-manage-checkbox">
+                  <input type="checkbox" checked={widgetDraft.active} onChange={(event) => updateWidgetDraft("active", event.target.checked)} />
+                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
+                  <span><strong>Widget active</strong><small>Allow this widget to serve website visitors.</small></span>
+                </label>
+              </div>
+              <label className="assistant-field">
+                <span>Welcome message</span>
+                <textarea rows={4} value={widgetDraft.welcomeMessage} onChange={(event) => updateWidgetDraft("welcomeMessage", event.target.value)} />
+              </label>
+              <div className="assistant-widget-danger">
+                <div><strong>Widget identifier</strong><span>Regenerate it if an embed was exposed or you need to revoke old installations.</span></div>
+                <button className="assistant-secondary-button" type="button" onClick={() => regenerateWidgetId(selectedWidget)}><RotateCcw aria-hidden="true" /> Regenerate ID</button>
+              </div>
+              <div className="assistant-manage-actions">
+                <button className="assistant-table-action danger" type="button" onClick={() => deleteWidget(selectedWidget)}><Trash2 aria-hidden="true" /> Delete</button>
+                <button className="assistant-secondary-button" type="button" onClick={() => selectWidget(selectedWidget)}>Reset changes</button>
+                <button className="assistant-primary-button" type="button" disabled={savingWidget} onClick={() => saveWidget(selectedWidget)}>
+                  {savingWidget ? "Saving..." : "Save widget"}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </section>
     </section>
   );
