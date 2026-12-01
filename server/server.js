@@ -75,12 +75,18 @@ function configuredAssistantLanguage(configuration) {
   return String(configuration?.language || "en").trim().toLowerCase();
 }
 
+function transcriptionLanguage(configuration) {
+  const language = configuredAssistantLanguage(configuration);
+  return language === "fil" ? "tl" : language;
+}
+
 function assistantLanguageInstruction(configuration) {
   const language = configuredAssistantLanguage(configuration);
   return `Always communicate only in language code "${language}". Do not switch to the user's language. Translate every spoken or written response into this assigned language, regardless of the language used by the caller.`;
 }
 
 function buildRealtimeVoiceSession(configuration, env = process.env) {
+  const language = transcriptionLanguage(configuration);
   return {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
@@ -93,12 +99,13 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
       input: {
         transcription: {
           model: "gpt-4o-mini-transcribe",
+          language,
           prompt:
-            "Transcribe the caller exactly in the language they are speaking. Automatically detect and preserve language switches, names, numbers, spelling, and punctuation. Do not translate or guess missing words. Return an empty transcript for silence or background noise.",
+            `Transcribe only clear speech in language code "${language}". Keep names, numbers, spelling, and punctuation exactly as spoken. Do not translate, infer missing words, or switch languages. Return an empty transcript for silence, unclear audio, music, or background noise.`,
         },
         turn_detection: {
           type: "server_vad",
-          threshold: 0.45,
+          threshold: 0.6,
           prefix_padding_ms: 400,
           silence_duration_ms: 1100,
           create_response: false,
@@ -111,10 +118,10 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
   };
 }
 
-async function translateReply(text, language, configuration) {
+async function translateReply(text, language, configuration, force = false) {
   const targetLanguage = String(language || "en").trim();
   const source = String(text || "").trim();
-  if (!source || targetLanguage === "en" || !openaiClient) return source;
+  if (!source || (!force && targetLanguage === "en") || !openaiClient) return source;
   const response = await openaiClient.responses.create({
     model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
     instructions:
@@ -945,6 +952,11 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     assistant?.configuration,
     assistant?.name,
   );
+  intakeState.voiceRetryPrompt = await translateReply(
+    "I couldn't hear that clearly. Please repeat your answer.",
+    assistant?.configuration?.language,
+    assistant?.configuration,
+  );
   const conversation = await Conversation.create({
     publicSessionId,
     assistantId: widget.assistantId,
@@ -966,6 +978,7 @@ app.post("/api/public/widgets/:widgetId/sessions", async (req, res) => {
     publicSessionId,
     intakeEnabled: intakeState.active,
     voiceGreeting: intakeState.voiceGreeting,
+    voiceRetryPrompt: intakeState.voiceRetryPrompt,
     firstPrompt: intakeState.active
       ? await translateReply(
           await intakePrompt(intakeState),
@@ -1204,7 +1217,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     await SecurityLog.create({ eventType: "openai_request_failed", severity: "error", origin, details: { widgetId: widget.id } });
     return res.status(502).json({ message: "The AI provider could not complete the request." });
   }
-  const reply = providerResponse.output_text || "";
+  let reply = providerResponse.output_text || "";
   if (!reply.trim()) {
     await ApiLog.create({
       provider: "openai",
@@ -1214,6 +1227,25 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
       error: "The AI provider returned an empty response.",
     });
     return res.status(502).json({ message: "The AI provider returned an empty response. Please try again." });
+  }
+  if (fromVoice) {
+    try {
+      reply = await translateReply(
+        reply,
+        configuredAssistantLanguage(configuration),
+        configuration,
+        true,
+      );
+    } catch (error) {
+      await ApiLog.create({
+        provider: "openai",
+        endpoint: "responses.enforce_voice_language",
+        statusCode: 502,
+        latencyMs: Date.now() - started,
+        error: error.message,
+      });
+      return res.status(502).json({ message: "I could not keep the reply in the assigned language. Please try again." });
+    }
   }
   await Message.create({
     conversationId: voiceSession.conversationId,

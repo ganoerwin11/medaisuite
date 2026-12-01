@@ -136,6 +136,7 @@
       var voiceGreeting =
         "Hi! I'm " + (config.assistantName || "your virtual assistant") +
         ", your virtual assistant. Before we begin, I'd like to let you know that this call is recorded via transcription. How may I help you today?";
+      var voiceRetryPrompt = "I couldn't hear that clearly. Please repeat your answer.";
       var voiceGreetingActive = false;
       root.style.setProperty("--ai-primary", config.primaryColor);
 
@@ -199,6 +200,7 @@
             }
             sessionToken = result.body.sessionToken;
             voiceGreeting = result.body.voiceGreeting || voiceGreeting;
+            voiceRetryPrompt = result.body.voiceRetryPrompt || voiceRetryPrompt;
             if (result.body.firstPrompt) {
               lastAssistantReply = result.body.firstPrompt;
               appendMessage(messages, "assistant", lastAssistantReply);
@@ -291,7 +293,7 @@
 
       function requestVoiceRepeat() {
         if (processingVoiceTranscript || voiceReplyActive) return;
-        queueVoiceReply("I couldn't hear that clearly. Please repeat your answer.");
+        queueVoiceReply(voiceRetryPrompt);
       }
 
       function processVoiceTranscriptQueue() {
@@ -561,7 +563,7 @@
                   pendingVoiceTranscriptItem = null;
                   pendingVoiceTranscriptText = "";
                   setStatus("I couldn't understand that. Please try saying it again.", true);
-                  queueVoiceReply("I couldn't understand that. Please try saying it again.");
+                  queueVoiceReply(voiceRetryPrompt);
                 }
               }
             });
