@@ -54,7 +54,6 @@ export function VoiceWidgetManager({ onToast }) {
   const [savingWidget, setSavingWidget] = useState(false);
   const [savingInstructions, setSavingInstructions] = useState(false);
   const [assistantDraft, setAssistantDraft] = useState(EMPTY_ASSISTANT_DRAFT);
-  const [defaultInstructions, setDefaultInstructions] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -62,12 +61,11 @@ export function VoiceWidgetManager({ onToast }) {
     setLoading(true);
     setLoadError("");
     try {
-      const [assistantResponse, widgetResponse, defaultInstructionsResponse] = await Promise.all([
+      const [assistantResponse, widgetResponse] = await Promise.all([
         apiFetch("/api/assistants"),
         apiFetch("/api/widgets"),
-        apiFetch("/api/assistants/default-instructions"),
       ]);
-      const failedResponse = [assistantResponse, widgetResponse, defaultInstructionsResponse].find(
+      const failedResponse = [assistantResponse, widgetResponse].find(
         (response) => !response.ok,
       );
       if (failedResponse) {
@@ -79,17 +77,8 @@ export function VoiceWidgetManager({ onToast }) {
       }
 
       const nextAssistants = await assistantResponse.json();
-      const defaults = await defaultInstructionsResponse.json();
-      setDefaultInstructions(defaults.instructions || "");
-      setAssistants(nextAssistants.map((assistant) => ({
-        ...assistant,
-        configuration: {
-          ...assistant.configuration,
-          instructions: assistant.configuration?.instructions || defaults.instructions || "",
-        },
-      })));
+      setAssistants(nextAssistants);
       setWidgets(await widgetResponse.json());
-      setInstructions((current) => current || defaults.instructions || "");
       const selected = nextAssistants.find(
         (assistant) => String(assistant.id) === selectedAssistantId,
       ) || nextAssistants[0];
@@ -102,7 +91,7 @@ export function VoiceWidgetManager({ onToast }) {
           model: selected.configuration?.model || "gpt-4o-mini",
           voice: selected.configuration?.voice || "alloy",
           language: selected.configuration?.language || "en",
-          instructions: selected.configuration?.instructions || defaults.instructions || "",
+          instructions: selected.configuration?.instructions || "",
         });
       }
     } catch (error) {
@@ -128,9 +117,7 @@ export function VoiceWidgetManager({ onToast }) {
     const body = await response.json();
     if (!response.ok) return onToast(body.message || "Could not create assistant.");
     setAssistantName("");
-    const defaultResponse = await apiFetch("/api/assistants/default-instructions");
-    const defaults = defaultResponse.ok ? await defaultResponse.json() : {};
-    setInstructions(defaults.instructions || "");
+    setInstructions("");
     setSelectedAssistantId(String(body.id));
     onToast("Assistant created.");
     await load();
@@ -195,7 +182,6 @@ export function VoiceWidgetManager({ onToast }) {
       fontStyle: widget.fontStyle || "Inter, sans-serif",
       initialOpen: Boolean(widget.initialOpen),
       voiceEnabled: widget.voiceEnabled !== false,
-      textEnabled: widget.textEnabled !== false,
       mobileBehavior: widget.mobileBehavior || "responsive",
       domains: (widget.domains || []).map(({ domain }) => domain).join(", "),
       active: widget.active !== false,
@@ -216,8 +202,8 @@ export function VoiceWidgetManager({ onToast }) {
       onToast("Display title is required.");
       return;
     }
-    if (!widgetDraft.textEnabled && !widgetDraft.voiceEnabled) {
-      onToast("Enable text chat or voice chat.");
+    if (!widgetDraft.voiceEnabled) {
+      onToast("Voice chat must be enabled.");
       return;
     }
     setSavingWidget(true);
@@ -277,7 +263,7 @@ export function VoiceWidgetManager({ onToast }) {
       model: assistant.configuration?.model || "gpt-4o-mini",
       voice: assistant.configuration?.voice || "alloy",
       language: assistant.configuration?.language || "en",
-      instructions: assistant.configuration?.instructions || defaultInstructions,
+      instructions: assistant.configuration?.instructions || "",
     });
   }
 
@@ -395,7 +381,7 @@ export function VoiceWidgetManager({ onToast }) {
               <select value={language} onChange={(event) => setLanguage(event.target.value)}>
                 {LANGUAGE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
               </select>
-              <small>Assigned response language for both voice and text chat. The assistant will not switch languages.</small>
+              <small>Assigned response language for voice chat. The assistant will not switch languages.</small>
             </label>
             <label className="assistant-field">
               <span>Instructions <small>Optional</small></span>
@@ -638,11 +624,6 @@ export function VoiceWidgetManager({ onToast }) {
                 <label className="assistant-field">
                   <span>Authorized domains</span>
                   <input value={widgetDraft.domains} onChange={(event) => updateWidgetDraft("domains", event.target.value)} placeholder="example.com, clinic.org" />
-                </label>
-                <label className="assistant-checkbox assistant-manage-checkbox">
-                  <input type="checkbox" checked={widgetDraft.textEnabled} onChange={(event) => updateWidgetDraft("textEnabled", event.target.checked)} />
-                  <span className="assistant-checkbox-mark"><Check aria-hidden="true" /></span>
-                  <span><strong>Text chat</strong><small>Allow visitors to send written messages.</small></span>
                 </label>
                 <label className="assistant-checkbox assistant-manage-checkbox">
                   <input type="checkbox" checked={widgetDraft.voiceEnabled} onChange={(event) => updateWidgetDraft("voiceEnabled", event.target.checked)} />

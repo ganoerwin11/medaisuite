@@ -258,6 +258,98 @@ export async function buildAvailability(clinic, from, to, options = {}) {
   };
 }
 
+// Looks up real-time open slots for one clinic/date, for the admin calendar and
+// for the AI assistant's check_appointment_availability tool on phone calls.
+export async function listAvailableSlots(clinicId, date) {
+  const clinic = await Clinic.findByPk(clinicId);
+  if (!clinic || !clinic.active) {
+    throw Object.assign(new Error("Clinic not found."), { status: 404 });
+  }
+  const localDate = parseDate(date, "date");
+  const availability = await buildAvailability(clinic, localDate, localDate);
+  const day = availability.days[0];
+  return {
+    clinic: serializeClinic(clinic),
+    date: localDate,
+    status: day?.status || "unavailable",
+    reason: day?.reason || "",
+    availableTimes: (day?.slots || [])
+      .filter((slot) => slot.status === "available")
+      .map((slot) => slot.localTime),
+  };
+}
+
+// Converts a clinic-local date/time into an absolute ISO timestamp, or null if either
+// is malformed or the clinic's timezone is invalid.
+export function localDateTimeToISO(date, time, timezone) {
+  if (!DATE_PATTERN.test(String(date || "")) || !TIME_PATTERN.test(String(time || ""))) {
+    return null;
+  }
+  if (!moment.tz.zone(timezone)) {
+    return null;
+  }
+  const value = localDateTime(date, time, timezone);
+  return value.isValid() ? value.toDate().toISOString() : null;
+}
+
+// Reserves an open slot for a clinic, re-checking availability under a row lock to
+// avoid double-booking. Used by both the admin calendar and the AI phone/voice
+// assistant's book_appointment tool.
+export async function bookAppointmentSlot(
+  clinicId,
+  startsAtISO,
+  { patientName, contactPhone, visitType, notes, callId } = {},
+) {
+  const startsAt = moment(startsAtISO, moment.ISO_8601, true);
+  if (!patientName || !contactPhone || !startsAt.isValid()) {
+    throw Object.assign(
+      new Error("Patient name, contact phone, and a valid appointment time are required."),
+      { status: 400 },
+    );
+  }
+
+  return sequelize.transaction(async (transaction) => {
+    const clinic = await Clinic.findByPk(clinicId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!clinic || !clinic.active) {
+      throw Object.assign(new Error("Clinic not found."), { status: 404 });
+    }
+    const localDate = startsAt.tz(clinic.timezone).format("YYYY-MM-DD");
+    const availability = await buildAvailability(clinic, localDate, localDate, {
+      transaction,
+      lock: true,
+    });
+    const slot = availability.days[0]?.slots.find(
+      (candidate) =>
+        candidate.startsAt === startsAt.toDate().toISOString() &&
+        candidate.status === "available",
+    );
+    if (!slot) {
+      throw Object.assign(
+        new Error("This appointment time is no longer available. Choose another time."),
+        { status: 409 },
+      );
+    }
+    return Appointment.create(
+      {
+        clinicId: clinic.id,
+        callId: callId || null,
+        startsAt: slot.startsAt,
+        endsAt: slot.endsAt,
+        patientName,
+        contactPhone,
+        visitType: visitType || "Appointment",
+        requestedTime: `${localDate} ${moment(slot.startsAt).tz(clinic.timezone).format("HH:mm")}`,
+        notes: notes || "",
+        status: "Pending",
+      },
+      { transaction },
+    );
+  });
+}
+
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
@@ -350,55 +442,11 @@ export function registerClinicAvailabilityRoutes(
     requireAuth,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
-      const patientName = String(req.body?.patientName || "").trim();
-      const contactPhone = String(req.body?.contactPhone || "").trim();
-      const visitType = String(req.body?.visitType || "Appointment").trim();
-      const notes = String(req.body?.notes || "").trim();
-      const startsAt = moment(req.body?.startsAt, moment.ISO_8601, true);
-      if (!patientName || !contactPhone || !startsAt.isValid()) {
-        return res.status(400).json({
-          message: "Patient name, contact phone, and a valid appointment time are required.",
-        });
-      }
-
-      const appointment = await sequelize.transaction(async (transaction) => {
-        const clinic = await Clinic.findByPk(req.params.clinicId, {
-          transaction,
-          lock: transaction.LOCK.UPDATE,
-        });
-        if (!clinic || !clinic.active) {
-          throw Object.assign(new Error("Clinic not found."), { status: 404 });
-        }
-        const localDate = startsAt.tz(clinic.timezone).format("YYYY-MM-DD");
-        const availability = await buildAvailability(clinic, localDate, localDate, {
-          transaction,
-          lock: true,
-        });
-        const slot = availability.days[0]?.slots.find(
-          (candidate) =>
-            candidate.startsAt === startsAt.toDate().toISOString() &&
-            candidate.status === "available",
-        );
-        if (!slot) {
-          throw Object.assign(
-            new Error("This appointment time is no longer available. Refresh and choose another slot."),
-            { status: 409 },
-          );
-        }
-        return Appointment.create(
-          {
-            clinicId: clinic.id,
-            startsAt: slot.startsAt,
-            endsAt: slot.endsAt,
-            patientName,
-            contactPhone,
-            visitType,
-            requestedTime: `${localDate} ${moment(slot.startsAt).tz(clinic.timezone).format("HH:mm")}`,
-            notes,
-            status: "Pending",
-          },
-          { transaction },
-        );
+      const appointment = await bookAppointmentSlot(req.params.clinicId, req.body?.startsAt, {
+        patientName: String(req.body?.patientName || "").trim(),
+        contactPhone: String(req.body?.contactPhone || "").trim(),
+        visitType: String(req.body?.visitType || "Appointment").trim(),
+        notes: String(req.body?.notes || "").trim(),
       });
 
       res.status(201).json({

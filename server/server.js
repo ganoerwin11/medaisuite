@@ -1,5 +1,4 @@
 import "dotenv/config";
-import { DEFAULT_VMA_INSTRUCTIONS } from "./vmaScript.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -44,6 +43,9 @@ import {
   verifyPassword,
 } from "./auth.js";
 import {
+  bookAppointmentSlot,
+  listAvailableSlots,
+  localDateTimeToISO,
   registerClinicAvailabilityRoutes,
   validateTimeRange,
 } from "./clinicAvailability.js";
@@ -110,7 +112,7 @@ function buildRealtimeVoiceSession(configuration, env = process.env) {
     type: "realtime",
     model: env.OPENAI_REALTIME_MODEL || "gpt-realtime",
     instructions: [
-      configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+      configuration?.instructions || "",
       assistantLanguageInstruction(configuration),
       "For this managed conversation, do not respond automatically. The application handles each user turn and persistence. When asked to respond, speak only the supplied text without adding or changing any words.",
     ].join("\n\n"),
@@ -448,7 +450,7 @@ export async function generateVoiceChatIntro(
     const response = await provider.responses.create({
       model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
       instructions: [
-        configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+        configuration?.instructions || "",
         assistantLanguageInstruction(configuration),
         `Create the voice-chat introduction using the assistant name "${name}". Preserve this exact meaning: "Hi! I'm [Assistant Name], your virtual assistant. Before we begin, I'd like to let you know that this call is recorded via transcription. How may I help you today?" Replace [Assistant Name] with the supplied name. Return only the introduction.`,
       ].join("\n\n"),
@@ -498,10 +500,6 @@ app.get("/api/assistants", requireAuth, requireRole("admin"), async (_req, res) 
   res.json(assistants);
 });
 
-app.get("/api/assistants/default-instructions", requireAuth, requireRole("admin"), (_req, res) => {
-  res.json({ instructions: DEFAULT_VMA_INSTRUCTIONS });
-});
-
 app.post("/api/assistants", requireAuth, requireRole("admin"), async (req, res) => {
   if (!requireDatabase(res)) return;
   try {
@@ -518,9 +516,6 @@ app.post("/api/assistants", requireAuth, requireRole("admin"), async (req, res) 
       .filter((field) => req.body?.configuration?.[field] !== undefined)
       .map((field) => [field, req.body.configuration[field]]),
   );
-  if (!String(configuration.instructions || "").trim()) {
-    configuration.instructions = DEFAULT_VMA_INSTRUCTIONS;
-  }
   const result = await sequelize.transaction(async (transaction) => {
     const assistant = await Assistant.create(
       { name, description: String(req.body.description || "").trim(), active: req.body.active !== false },
@@ -619,7 +614,7 @@ app.post("/api/assistants/:id/duplicate", requireAuth, requireRole("admin"), asy
 const widgetFields = [
   "name", "title", "welcomeMessage", "primaryColor", "secondaryColor", "buttonColor",
   "position", "size", "avatarUrl", "fontStyle", "initialOpen", "voiceEnabled",
-  "textEnabled", "mobileBehavior", "active",
+  "mobileBehavior", "active",
 ];
 
 app.get("/api/widgets", requireAuth, requireRole("admin"), async (_req, res) => {
@@ -691,14 +686,11 @@ app.patch("/api/widgets/:id", requireAuth, requireRole("admin"), async (req, res
   if (req.body?.title !== undefined && !String(req.body.title).trim()) {
     return res.status(400).json({ message: "Widget title is required." });
   }
-  const nextTextEnabled = req.body?.textEnabled === undefined
-    ? widget.textEnabled
-    : Boolean(req.body.textEnabled);
   const nextVoiceEnabled = req.body?.voiceEnabled === undefined
     ? widget.voiceEnabled
     : Boolean(req.body.voiceEnabled);
-  if (!nextTextEnabled && !nextVoiceEnabled) {
-    return res.status(400).json({ message: "Enable text chat or voice chat." });
+  if (!nextVoiceEnabled) {
+    return res.status(400).json({ message: "Voice chat must be enabled." });
   }
   await sequelize.transaction(async (transaction) => {
     const updates = Object.fromEntries(
@@ -796,7 +788,6 @@ app.get("/api/public/widgets/:widgetId", async (req, res) => {
     fontStyle: plain.fontStyle,
     initialOpen: plain.initialOpen,
     voiceEnabled: plain.voiceEnabled,
-    textEnabled: plain.textEnabled,
     mobileBehavior: plain.mobileBehavior,
   });
 });
@@ -932,7 +923,7 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
     return res.status(503).json({ message: "OpenAI is not configured on the server." });
   }
   const instructions = [
-    configuration?.instructions || DEFAULT_VMA_INSTRUCTIONS,
+    configuration?.instructions || "",
     assistantLanguageInstruction(configuration),
     configuration?.knowledgeBase ? `Knowledge base:\n${configuration.knowledgeBase}` : "",
   ].filter(Boolean).join("\n\n");
@@ -1131,6 +1122,126 @@ function buildConversationTwiml(prompt, { baseUrl, retry }) {
   });
   gather.say({ voice: "alice" }, prompt);
   return response.toString();
+}
+
+const MAX_TOOL_ROUNDS = 3;
+const APPOINTMENT_TOOLS = [
+  {
+    type: "function",
+    name: "check_appointment_availability",
+    description:
+      "Check the clinic's real appointment calendar for open times on a specific date. Always call this before offering or booking any time to the caller.",
+    parameters: {
+      type: "object",
+      properties: {
+        clinicName: { type: "string", description: "The clinic name as discussed with the caller." },
+        date: { type: "string", description: "Date to check, formatted YYYY-MM-DD." },
+      },
+      required: ["clinicName", "date"],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    type: "function",
+    name: "book_appointment",
+    description:
+      "Reserve an appointment slot for the caller. Only call this after check_appointment_availability has confirmed the exact date and time are available.",
+    parameters: {
+      type: "object",
+      properties: {
+        clinicName: { type: "string" },
+        date: { type: "string", description: "YYYY-MM-DD" },
+        time: {
+          type: "string",
+          description: "HH:mm in 24-hour time; must be one of the times check_appointment_availability returned as available.",
+        },
+        patientName: { type: "string" },
+        contactPhone: { type: "string" },
+        visitType: { type: "string", description: "Reason for the visit." },
+      },
+      required: ["clinicName", "date", "time", "patientName", "contactPhone"],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+];
+
+async function resolveClinicByName(clinicName) {
+  const clinics = await Clinic.findAll({ where: { active: true } });
+  const normalized = String(clinicName || "").trim().toLowerCase();
+  const clinic =
+    clinics.find((candidate) => candidate.name.toLowerCase() === normalized) ||
+    (normalized && clinics.find((candidate) => candidate.name.toLowerCase().includes(normalized))) ||
+    (clinics.length === 1 ? clinics[0] : null);
+  return { clinic: clinic || null, clinicNames: clinics.map((candidate) => candidate.name) };
+}
+
+// Executes a model-requested appointment tool call against the real calendar.
+// Always returns a plain object (never throws) so the result can be safely
+// serialized back to the model as the tool's output.
+async function runAppointmentTool(name, rawArguments, session) {
+  let args;
+  try {
+    args = JSON.parse(rawArguments || "{}");
+  } catch {
+    return { error: "Could not read the tool arguments." };
+  }
+
+  if (!pgReady) {
+    return { error: "The appointment calendar is not available right now." };
+  }
+
+  const { clinic, clinicNames } = await resolveClinicByName(args.clinicName);
+  if (!clinic) {
+    return {
+      error: clinicNames.length
+        ? `Clinic not recognized. Available clinics: ${clinicNames.join(", ")}.`
+        : "No clinics are configured for scheduling.",
+    };
+  }
+
+  if (name === "check_appointment_availability") {
+    try {
+      const result = await listAvailableSlots(clinic.id, args.date);
+      return result.availableTimes.length
+        ? { available: true, clinic: result.clinic.name, date: result.date, availableTimes: result.availableTimes }
+        : {
+            available: false,
+            clinic: result.clinic.name,
+            date: result.date,
+            reason: result.reason || "No open times that day.",
+          };
+    } catch (error) {
+      return { error: error.message };
+    }
+  }
+
+  if (name === "book_appointment") {
+    const startsAtISO = localDateTimeToISO(args.date, args.time, clinic.timezone);
+    if (!startsAtISO) {
+      return { error: "The date or time format was invalid. Use YYYY-MM-DD and HH:mm." };
+    }
+    try {
+      const appointment = await bookAppointmentSlot(clinic.id, startsAtISO, {
+        patientName: args.patientName,
+        contactPhone: args.contactPhone,
+        visitType: args.visitType,
+        callId: session?.callId || null,
+      });
+      return {
+        booked: true,
+        clinic: clinic.name,
+        date: args.date,
+        time: args.time,
+        status: appointment.status,
+      };
+    } catch (error) {
+      return { booked: false, error: error.message };
+    }
+  }
+
+  return { error: `Unknown tool "${name}".` };
 }
 
 function buildClosingTwiml(message) {
@@ -1410,6 +1521,7 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
 
   const baseUrl = publicBaseUrl(req);
   const session = {
+    callId,
     from,
     startedAt: Date.now(),
     transcript: [["AI receptionist", message]],
@@ -1424,6 +1536,20 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
 
 // Drives a free-form AI conversation for the call, following the assistant's VMA
 // script and instructions instead of a fixed step-by-step questionnaire.
+async function readReceptionistInstructions() {
+  try {
+    const assistant = await Assistant.findOne({
+      where: { active: true },
+      include: [{ model: AssistantConfiguration, as: "configuration" }],
+      order: [["createdAt", "ASC"]],
+    });
+    return assistant?.configuration?.instructions || "";
+  } catch (error) {
+    console.warn("Could not read receptionist instructions:", error.message);
+    return "";
+  }
+}
+
 app.post("/api/voice/twilio/converse", async (req, res) => {
   const callId = req.body?.CallSid;
   const session = callSessions.get(callId);
@@ -1480,17 +1606,43 @@ app.post("/api/voice/twilio/converse", async (req, res) => {
   }
 
   let reply;
+  const instructions = await readReceptionistInstructions();
   try {
-    const response = await openaiClient.responses.create({
+    let response = await openaiClient.responses.create({
       model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-      instructions: DEFAULT_VMA_INSTRUCTIONS,
+      instructions,
       input: speech,
+      tools: APPOINTMENT_TOOLS,
       max_output_tokens: 600,
       temperature: 0.7,
       ...(session.previousResponseId
         ? { previous_response_id: session.previousResponseId }
         : {}),
     });
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      const toolCalls = (response.output || []).filter((item) => item.type === "function_call");
+      if (!toolCalls.length) break;
+      const outputs = [];
+      for (const call of toolCalls) {
+        const result = await runAppointmentTool(call.name, call.arguments, session);
+        outputs.push({
+          type: "function_call_output",
+          call_id: call.call_id,
+          output: JSON.stringify(result),
+        });
+      }
+      response = await openaiClient.responses.create({
+        model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+        instructions,
+        tools: APPOINTMENT_TOOLS,
+        max_output_tokens: 600,
+        temperature: 0.7,
+        previous_response_id: response.id,
+        input: outputs,
+      });
+    }
+
     reply = response.output_text?.trim();
     session.previousResponseId = response.id || session.previousResponseId;
   } catch (error) {
@@ -2069,6 +2221,7 @@ export {
   conversationConfiguration,
   lockAssignedLanguage,
   normalizeSdpOffer,
+  runAppointmentTool,
   validateTimeRange,
 };
 

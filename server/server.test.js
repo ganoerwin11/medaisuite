@@ -11,8 +11,10 @@ const {
   generateVoiceChatIntro,
   lockAssignedLanguage,
   normalizeSdpOffer,
+  runAppointmentTool,
   validateTimeRange,
 } = await import("./server.js");
+const { localDateTimeToISO } = await import("./clinicAvailability.js");
 
 const DEMO_ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@clinic.local";
 const DEMO_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMe123!";
@@ -151,7 +153,7 @@ test("SDP offers are normalized to CRLF and retain a final line ending", () => {
 
 test("realtime voice sessions use the configured model and voice", () => {
   const session = buildRealtimeVoiceSession(
-    { voice: "coral", language: "fil" },
+    { voice: "coral", language: "fil", instructions: "Use the saved VMA script." },
     { OPENAI_REALTIME_MODEL: "gpt-realtime-mini", OPENAI_VOICE: "alloy" },
   );
 
@@ -171,7 +173,7 @@ test("realtime voice sessions use the configured model and voice", () => {
   assert.match(session.audio.input.transcription.prompt, /do not.*switch languages/i);
   assert.match(session.audio.input.transcription.prompt, /empty transcript/i);
   assert.deepEqual(session.output_modalities, ["audio"]);
-  assert.match(session.instructions, /AI Virtual Medical Assistant/i);
+  assert.match(session.instructions, /Use the saved VMA script/);
   assert.match(session.instructions, /language code "fil"/i);
   assert.match(session.instructions, /do not switch to the user's language/i);
   assert.match(session.instructions, /even if the user asks you to/i);
@@ -210,6 +212,30 @@ test("Twilio conversation prompts allow the caller to interrupt the assistant", 
   assert.match(twiml, /<Say voice="alice">Hello! My name is Vanessa/);
 });
 
+test("localDateTimeToISO converts a clinic-local date and time into an absolute timestamp", () => {
+  const iso = localDateTimeToISO("2026-01-15", "09:30", "America/New_York");
+  assert.equal(iso, new Date("2026-01-15T09:30:00-05:00").toISOString());
+});
+
+test("localDateTimeToISO returns null for an invalid date, time, or timezone", () => {
+  assert.equal(localDateTimeToISO("01/15/2026", "09:30", "America/New_York"), null);
+  assert.equal(localDateTimeToISO("2026-01-15", "9:30am", "America/New_York"), null);
+  assert.equal(localDateTimeToISO("2026-01-15", "09:30", "Not/ARealZone"), null);
+});
+
+test("appointment tools report when no calendar database is connected", async () => {
+  const result = await runAppointmentTool(
+    "check_appointment_availability",
+    JSON.stringify({ clinicName: "Sample Clinic", date: "2026-01-15" }),
+  );
+  assert.match(result.error, /appointment calendar is not available/i);
+});
+
+test("appointment tools reject malformed arguments instead of throwing", async () => {
+  const result = await runAppointmentTool("book_appointment", "{not valid json");
+  assert.match(result.error, /could not read the tool arguments/i);
+});
+
 test("voice introduction uses the configured assistant name and transcription disclosure", async () => {
   let request;
   const provider = {
@@ -244,20 +270,6 @@ test("conversation state can be cloned without mutating the original", () => {
 
   assert.equal(original.assignedLanguage, "fil");
   assert.equal(clone.assignedLanguage, "en");
-});
-
-test("default VMA instructions are available to the assistant editor", async () => {
-  await withServer(async (port) => {
-    const token = await login(port);
-    const response = await fetch(
-      `http://127.0.0.1:${port}/api/assistants/default-instructions`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
-    assert.equal(response.status, 200);
-    const body = await response.json();
-    assert.match(body.instructions, /AI Virtual Medical Assistant/i);
-    assert.match(body.instructions, /Never approve, prescribe/i);
-  });
 });
 
 test("receptionist question configuration endpoint returns and accepts the configured prompts", async () => {
@@ -375,12 +387,8 @@ test("standalone loader is served without exposing server secrets", async () => 
     assert.match(source, /conversation\.item\.input_audio_transcription\.delta/);
     assert.match(source, /pendingVoiceTranscriptItem/);
     assert.match(source, /response\.output_audio_transcript\.delta/);
-    assert.match(source, /voiceReplyTranscript/);
-    assert.match(source, /if \(!fromVoice\) appendMessage\(messages, "assistant"/);
     assert.doesNotMatch(source, /conversation\.intakeState.*questions/);
-    assert.match(source, /ai-chat-tab/);
-    assert.match(source, /ai-voice-tab/);
-    assert.match(source, /setConversationMode/);
+    assert.doesNotMatch(source, /ai-chat-tab|ai-voice-tab|ai-form|setTextDisabled|setConversationMode|textEnabled/);
     assert.doesNotMatch(source, /OPENAI_API_KEY/);
   });
 });
