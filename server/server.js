@@ -1,7 +1,7 @@
 import "dotenv/config";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import OpenAI from "openai";
@@ -17,6 +17,7 @@ import {
   Conversation,
   Message,
   Order,
+  Provider,
   ReceptionistSetting,
   SecurityLog,
   User,
@@ -32,6 +33,7 @@ import {
   readQuestions,
   writeQuestions,
 } from "./saveIntake.js";
+import { getGoogleClientId, verifyGoogleCredential } from "./googleAuth.js";
 import {
   ROLES,
   createAuthMiddleware,
@@ -1158,9 +1160,12 @@ const APPOINTMENT_TOOLS = [
         },
         patientName: { type: "string" },
         contactPhone: { type: "string" },
-        visitType: { type: "string", description: "Reason for the visit." },
+        visitType: {
+          type: ["string", "null"],
+          description: "Reason for the visit, or null if the caller did not give one.",
+        },
       },
-      required: ["clinicName", "date", "time", "patientName", "contactPhone"],
+      required: ["clinicName", "date", "time", "patientName", "contactPhone", "visitType"],
       additionalProperties: false,
     },
     strict: true,
@@ -1284,7 +1289,19 @@ function requireDatabase(res) {
   return true;
 }
 
-registerClinicAvailabilityRoutes(app, { requireAuth, requireDatabase });
+// Returns the provider id for a doctor account, or undefined after sending a 400 response.
+async function validDoctorProviderId(value, res) {
+  const providerId = Number(value);
+  const provider =
+    Number.isInteger(providerId) && providerId > 0 ? await Provider.findByPk(providerId) : null;
+  if (!provider) {
+    res.status(400).json({ message: "A doctor account must be linked to an existing provider." });
+    return undefined;
+  }
+  return provider.id;
+}
+
+registerClinicAvailabilityRoutes(app, { requireAuth, requireRole, requireDatabase });
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -1303,6 +1320,48 @@ app.post("/api/auth/login", async (req, res) => {
   if (typeof user.update === "function") {
     await user.update({ lastLoginAt: new Date() });
   }
+  res.json({ token: signToken(user), user: sanitizeUser(user) });
+});
+
+app.get("/api/auth/google-config", (_req, res) => {
+  res.json({ clientId: getGoogleClientId() || null });
+});
+
+app.post("/api/auth/google", async (req, res) => {
+  if (!getGoogleClientId()) {
+    return res.status(503).json({ message: "Google sign-in is not configured." });
+  }
+  if (!requireDatabase(res)) return;
+
+  const credential = String(req.body?.credential || "");
+  if (!credential) {
+    return res.status(400).json({ message: "A Google credential is required." });
+  }
+
+  let account;
+  try {
+    account = await verifyGoogleCredential(credential);
+  } catch (error) {
+    return res.status(401).json({ message: error.message || "Google sign-in failed." });
+  }
+
+  let user = await User.findOne({ where: { email: account.email } });
+  if (user && !user.active) {
+    return res.status(401).json({ message: "This account is disabled." });
+  }
+  if (!user) {
+    // Accounts created from Google sign-in get a random password nobody knows, so they can
+    // only sign in with Google unless an admin sets a password.
+    user = await User.create({
+      fullName: account.name.slice(0, 120),
+      email: account.email,
+      passwordHash: await hashPassword(randomBytes(32).toString("hex")),
+      role: "doctor",
+      active: true,
+    });
+  }
+
+  await user.update({ lastLoginAt: new Date() });
   res.json({ token: signToken(user), user: sanitizeUser(user) });
 });
 
@@ -1336,12 +1395,15 @@ app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) 
   if (!ROLES.includes(role)) {
     return res.status(400).json({ message: `Role must be one of: ${ROLES.join(", ")}.` });
   }
+  const providerId = role === "doctor" ? await validDoctorProviderId(req.body?.providerId, res) : null;
+  if (role === "doctor" && providerId === undefined) return;
 
   try {
     const user = await User.create({
       fullName,
       email,
       role,
+      providerId,
       passwordHash: await hashPassword(password),
     });
     res.status(201).json(sanitizeUser(user));
@@ -1373,6 +1435,13 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
       return res.status(400).json({ message: "You cannot remove your own admin role." });
     }
     updates.role = req.body.role;
+    if (req.body.role !== "doctor") updates.providerId = null;
+  }
+  if (req.body?.providerId !== undefined) {
+    const role = updates.role || user.role;
+    const providerId = role === "doctor" ? await validDoctorProviderId(req.body.providerId, res) : null;
+    if (role === "doctor" && providerId === undefined) return;
+    updates.providerId = providerId;
   }
   if (req.body?.password) {
     if (String(req.body.password).length < 8) {

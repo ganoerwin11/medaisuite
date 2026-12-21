@@ -9,8 +9,11 @@ import {
 } from "lucide-react";
 import { useAuth } from "../auth/AuthContext.jsx";
 import {
+  decideAppointment,
   fetchAvailability,
   fetchClinics,
+  fetchPendingAppointments,
+  fetchProviders,
   reserveAppointment,
 } from "./availabilityApi.js";
 import {
@@ -30,6 +33,8 @@ import {
   BookingDialog,
   ClinicSelector,
   ClinicSummary,
+  PendingApprovals,
+  ProviderSelector,
 } from "./AvailabilityCalendarParts.jsx";
 import "./availability-calendar.css";
 
@@ -211,9 +216,13 @@ function DayView({ day, timezone, onSlotSelect, matchesSlot, selectedSlot }) {
 }
 
 export function AvailabilityCalendar({ onToast, onBookSlot }) {
-  const { apiFetch } = useAuth();
+  const { apiFetch, user } = useAuth();
   const [clinics, setClinics] = useState([]);
   const [clinicId, setClinicId] = useState("");
+  const [providers, setProviders] = useState([]);
+  const [providerId, setProviderId] = useState("");
+  const [pending, setPending] = useState([]);
+  const [decidingId, setDecidingId] = useState(null);
   const [anchorDate, setAnchorDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(toDateKey(new Date()));
   const [view, setView] = useState("month");
@@ -229,6 +238,7 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
   const cacheRef = useRef(new Map());
 
   const clinic = clinics.find((item) => String(item.id) === String(clinicId)) || null;
+  const provider = providers.find((item) => String(item.id) === String(providerId)) || null;
   const range = useMemo(() => getRange(view, anchorDate), [view, anchorDate]);
 
   useEffect(() => {
@@ -262,8 +272,33 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
 
   useEffect(() => {
     if (!clinicId) return undefined;
+    let active = true;
+    fetchProviders(apiFetch, clinicId)
+      .then((items) => {
+        if (!active) return;
+        setProviders(items);
+        setProviderId((current) => {
+          if (items.some((item) => String(item.id) === String(current))) return current;
+          return items[0] ? String(items[0].id) : "";
+        });
+      })
+      .catch(() => {
+        if (active) setProviders([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, clinicId]);
+
+  useEffect(() => {
+    if (!clinicId) return undefined;
+    if (!providerId) {
+      setAvailability(null);
+      setLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
-    const cacheKey = `${clinicId}:${range.from}:${range.to}`;
+    const cacheKey = `${clinicId}:${providerId}:${range.from}:${range.to}`;
     let active = true;
     setLoading(true);
     setError("");
@@ -272,7 +307,7 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
     const useCached = cached && Date.now() - cached.at < 30000 && refreshTick === 0;
     const request = useCached
       ? Promise.resolve(cached.value)
-      : fetchAvailability(apiFetch, clinicId, range.from, range.to, controller.signal);
+      : fetchAvailability(apiFetch, clinicId, range.from, range.to, controller.signal, providerId);
 
     request
       .then((data) => {
@@ -294,7 +329,21 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
       active = false;
       controller.abort();
     };
-  }, [apiFetch, clinicId, range.from, range.to, refreshTick]);
+  }, [apiFetch, clinicId, providerId, range.from, range.to, refreshTick]);
+
+  useEffect(() => {
+    let active = true;
+    fetchPendingAppointments(apiFetch)
+      .then((items) => {
+        if (active) setPending(items);
+      })
+      .catch(() => {
+        if (active) setPending([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiFetch, refreshTick]);
 
   useEffect(() => {
     const refresh = window.setInterval(() => setRefreshTick((value) => value + 1), 30000);
@@ -370,8 +419,13 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
   async function submitBooking(event) {
     event.preventDefault();
     if (!selectedSlot || !clinic) return;
+    if (!provider) {
+      setBookingError("Choose a doctor before reserving a time.");
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const payload = {
+      providerId: provider.id,
       startsAt: selectedSlot.startsAt,
       patientName: form.get("patientName"),
       contactPhone: form.get("contactPhone"),
@@ -388,7 +442,7 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
       }
       setSelectedSlot(null);
       setRefreshTick((value) => value + 1);
-      onToast?.("Appointment reserved and is awaiting confirmation.");
+      onToast?.("Appointment reserved and is awaiting doctor approval.");
     } catch (requestError) {
       setBookingError(requestError.message);
       if (requestError.message.toLowerCase().includes("no longer available")) {
@@ -396,6 +450,19 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
       }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function decide(appointment, decision) {
+    setDecidingId(appointment.id);
+    try {
+      const body = await decideAppointment(apiFetch, appointment.id, decision);
+      onToast?.(body.message);
+      setRefreshTick((value) => value + 1);
+    } catch (decisionError) {
+      onToast?.(decisionError.message);
+    } finally {
+      setDecidingId(null);
     }
   }
 
@@ -436,6 +503,16 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
         <div className="calendar-toolbar">
           <div className="calendar-toolbar-group">
             <ClinicSelector clinics={clinics} value={clinicId} onChange={setClinicId} />
+            <ProviderSelector
+              providers={providers}
+              value={providerId}
+              onChange={(value) => {
+                setProviderId(value);
+                setSelectedSlot(null);
+              }}
+              disabled={!providers.length}
+            />
+
             <label className="calendar-search-field">
               <Search aria-hidden="true" />
               <input
@@ -540,8 +617,16 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
         </div>
       </section>
 
+      <PendingApprovals
+        appointments={pending}
+        canDecide={user?.role === "doctor"}
+        busyId={decidingId}
+        onDecide={decide}
+      />
+
       <BookingDialog
         clinic={clinic}
+        provider={provider}
         date={selectedDate}
         slots={selectedDay?.slots || []}
         selectedSlot={selectedSlot}

@@ -5,6 +5,8 @@ import {
   ClinicClosure,
   ClinicSchedule,
   Op,
+  Provider,
+  User,
   sequelize,
 } from "./db.js";
 
@@ -14,13 +16,17 @@ const INACTIVE_STATUSES = [
   "Cancelled",
   "Canceled",
   "Completed",
+  "Declined",
   "No-show",
   "No Show",
   "cancelled",
   "canceled",
   "completed",
+  "declined",
   "no-show",
 ];
+const PENDING_STATUSES = ["Pending", "Requested", "pending", "requested"];
+const LIMITS = { patientName: 160, contactPhone: 40, visitType: 80, notes: 1000, decisionNote: 500 };
 
 function parseDate(value, label) {
   const text = String(value || "");
@@ -40,6 +46,79 @@ function appointmentStatus(status) {
   const normalized = String(status || "").toLowerCase();
   return normalized === "pending" || normalized === "requested" ? "pending" : "booked";
 }
+
+// A doctor's calendar is blocked by their own appointments and by unassigned ones
+// (e.g. phone bookings), so an unassigned booking can never be double-booked.
+function providerScope(providerId) {
+  if (!providerId) return {};
+  return { [Op.or]: [{ providerId }, { providerId: null }] };
+}
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function findActiveClinic(clinicId) {
+  const id = Number(clinicId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const clinic = await Clinic.findByPk(id);
+  return clinic?.active ? clinic : null;
+}
+
+// A doctor can only be booked if they have an active doctor login to approve requests.
+async function findBookableProvider(clinicId, providerId) {
+  const id = Number(providerId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const approver = await User.findOne({
+    where: { role: "doctor", active: true, providerId: id },
+  });
+  if (!approver) return null;
+  return Provider.findOne({ where: { id, clinicId } });
+}
+
+function readBookingInput(body) {
+  const input = {
+    patientName: String(body?.patientName || "").trim(),
+    contactPhone: String(body?.contactPhone || "").trim(),
+    visitType: String(body?.visitType || "Appointment").trim(),
+    notes: String(body?.notes || "").trim(),
+  };
+  if (!input.patientName || !input.contactPhone) {
+    throw httpError(400, "Patient name and contact phone are required.");
+  }
+  for (const [field, max] of Object.entries(LIMITS)) {
+    if (input[field] && input[field].length > max) {
+      throw httpError(400, `${field} must be ${max} characters or fewer.`);
+    }
+  }
+  return input;
+}
+
+// Fixed-window in-memory limiter for public endpoints. It is per process only.
+export function createRateLimiter({ windowMs, max }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 5000) {
+      for (const [key, entry] of hits) {
+        if (entry.resetAt <= now) hits.delete(key);
+      }
+    }
+    const key = req.ip || "unknown";
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.status(429).json({ message: "Too many requests. Please try again later." });
+    }
+    next();
+  };
+}
+
 
 export function validateTimeRange(openingTime, closingTime) {
   if (
@@ -113,10 +192,8 @@ export async function buildAvailability(clinic, from, to, options = {}) {
             .toDate(),
         },
         status: { [Op.notIn]: INACTIVE_STATUSES },
+        ...providerScope(options.providerId),
       },
-      order: [["startsAt", "ASC"]],
-      transaction: options.transaction,
-      ...(options.lock ? { lock: options.transaction.LOCK.UPDATE } : {}),
     }),
   ]);
 
@@ -298,7 +375,7 @@ export function localDateTimeToISO(date, time, timezone) {
 export async function bookAppointmentSlot(
   clinicId,
   startsAtISO,
-  { patientName, contactPhone, visitType, notes, callId } = {},
+  { patientName, contactPhone, visitType, notes, callId, providerId } = {},
 ) {
   const startsAt = moment(startsAtISO, moment.ISO_8601, true);
   if (!patientName || !contactPhone || !startsAt.isValid()) {
@@ -316,10 +393,22 @@ export async function bookAppointmentSlot(
     if (!clinic || !clinic.active) {
       throw Object.assign(new Error("Clinic not found."), { status: 404 });
     }
+    if (providerId) {
+      const provider = await Provider.findOne({
+        where: { id: providerId, clinicId: clinic.id },
+        transaction,
+      });
+      if (!provider) {
+        throw Object.assign(new Error("Choose a doctor who works at this clinic."), {
+          status: 400,
+        });
+      }
+    }
     const localDate = startsAt.tz(clinic.timezone).format("YYYY-MM-DD");
     const availability = await buildAvailability(clinic, localDate, localDate, {
       transaction,
       lock: true,
+      providerId: providerId || null,
     });
     const slot = availability.days[0]?.slots.find(
       (candidate) =>
@@ -344,6 +433,7 @@ export async function bookAppointmentSlot(
         requestedTime: `${localDate} ${moment(slot.startsAt).tz(clinic.timezone).format("HH:mm")}`,
         notes: notes || "",
         status: "Pending",
+        providerId: providerId || null,
       },
       { transaction },
     );
@@ -356,7 +446,7 @@ function asyncRoute(handler) {
 
 export function registerClinicAvailabilityRoutes(
   app,
-  { requireAuth, requireDatabase },
+  { requireAuth, requireRole, requireDatabase },
 ) {
   app.get(
     "/api/clinics",
@@ -406,7 +496,13 @@ export function registerClinicAvailabilityRoutes(
         .status(400)
         .json({ message: "Provide a date or a from/to date range." });
     }
-    res.json(await buildAvailability(clinic, from, to));
+    let providerId;
+    if (req.query.providerId) {
+      const provider = await findBookableProvider(clinic.id, req.query.providerId);
+      if (!provider) throw httpError(400, "Choose a doctor for this clinic.");
+      providerId = provider.id;
+    }
+    res.json(await buildAvailability(clinic, from, to, { providerId }));
   });
 
   app.get("/api/clinics/:clinicId/availability", requireAuth, availabilityHandler);
@@ -442,16 +538,219 @@ export function registerClinicAvailabilityRoutes(
     requireAuth,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
+      const provider = await findBookableProvider(req.params.clinicId, req.body?.providerId);
+      if (!provider) {
+        throw httpError(400, "Choose a doctor with an active account for this clinic.");
+      }
       const appointment = await bookAppointmentSlot(req.params.clinicId, req.body?.startsAt, {
-        patientName: String(req.body?.patientName || "").trim(),
-        contactPhone: String(req.body?.contactPhone || "").trim(),
-        visitType: String(req.body?.visitType || "Appointment").trim(),
-        notes: String(req.body?.notes || "").trim(),
+        ...readBookingInput(req.body),
+        providerId: provider.id,
       });
 
       res.status(201).json({
-        message: "Appointment time reserved and is awaiting confirmation.",
+        message: "Appointment time reserved and is awaiting doctor approval.",
         appointment,
+      });
+    }),
+  );
+
+  app.get(
+    "/api/providers",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const where = req.query.clinicId ? { clinicId: req.query.clinicId } : {};
+      const providers = await Provider.findAll({
+        where,
+        include: [{ model: Clinic, attributes: ["id", "name"] }],
+        order: [["name", "ASC"]],
+      });
+      res.json(providers);
+    }),
+  );
+
+  app.post(
+    "/api/providers",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const name = String(req.body?.name || "").trim();
+      const clinic = await findActiveClinic(req.body?.clinicId);
+      if (!name || !clinic) {
+        throw httpError(400, "A doctor name and an active clinic are required.");
+      }
+      const provider = await Provider.create({
+        name,
+        specialty: String(req.body?.specialty || "").trim(),
+        clinicId: clinic.id,
+      });
+      res.status(201).json(provider);
+    }),
+  );
+
+  app.get(
+    "/api/appointments",
+    requireAuth,
+    requireRole("admin", "staff", "doctor"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const where = {};
+      if (String(req.query.status || "").toLowerCase() === "pending") {
+        where.status = { [Op.in]: PENDING_STATUSES };
+      }
+      if (req.user.role === "doctor") {
+        if (!req.user.providerId) return res.json([]);
+        where.providerId = req.user.providerId;
+      }
+      const appointments = await Appointment.findAll({
+        where,
+        include: [
+          { model: Provider, attributes: ["id", "name"] },
+          { model: Clinic, attributes: ["id", "name", "timezone"] },
+        ],
+        order: [["startsAt", "ASC"]],
+        limit: 200,
+      });
+      res.json(appointments);
+    }),
+  );
+
+  // Only the assigned doctor can approve or decline, and only while the request is pending.
+  app.patch(
+    "/api/appointments/:appointmentId/decision",
+    requireAuth,
+    requireRole("doctor"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const decision = req.body?.decision;
+      if (decision !== "confirm" && decision !== "decline") {
+        throw httpError(400, 'Decision must be "confirm" or "decline".');
+      }
+      const decisionNote = String(req.body?.decisionNote || "").trim();
+      if (decisionNote.length > LIMITS.decisionNote) {
+        throw httpError(400, `decisionNote must be ${LIMITS.decisionNote} characters or fewer.`);
+      }
+
+      const appointment = await sequelize.transaction(async (transaction) => {
+        const current = await Appointment.findByPk(req.params.appointmentId, {
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (!current) throw httpError(404, "Appointment not found.");
+        if (!req.user.providerId || current.providerId !== req.user.providerId) {
+          throw httpError(403, "This appointment is assigned to a different doctor.");
+        }
+        if (!PENDING_STATUSES.includes(current.status)) {
+          throw httpError(409, "Only pending appointment requests can be decided.");
+        }
+        await current.update(
+          {
+            status: decision === "confirm" ? "Confirmed" : "Declined",
+            decidedAt: new Date(),
+            decisionNote,
+          },
+          { transaction },
+        );
+        return current;
+      });
+
+      res.json({
+        message: decision === "confirm" ? "Appointment confirmed." : "Appointment declined.",
+        appointment,
+      });
+    }),
+  );
+
+  // Public booking page routes. They take no login, are rate limited, and expose only
+  // what a patient needs to choose a time.
+  const publicReadLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 300 });
+  const publicBookingLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 10 });
+
+  app.get(
+    "/api/public/clinics",
+    publicReadLimiter,
+    asyncRoute(async (_req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinics = await Clinic.findAll({
+        where: { active: true },
+        order: [["name", "ASC"]],
+      });
+      res.json(clinics.map(serializeClinic));
+    }),
+  );
+
+  app.get(
+    "/api/public/clinics/:clinicId/providers",
+    publicReadLimiter,
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const approvers = await User.findAll({
+        where: { role: "doctor", active: true, providerId: { [Op.ne]: null } },
+        attributes: ["providerId"],
+      });
+      const providers = await Provider.findAll({
+        where: {
+          clinicId: clinic.id,
+          id: approvers.map((user) => user.providerId),
+        },
+        attributes: ["id", "name", "specialty"],
+        order: [["name", "ASC"]],
+      });
+      res.json(providers);
+    }),
+  );
+
+  app.get(
+    "/api/public/clinics/:clinicId/availability",
+    publicReadLimiter,
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const provider = await findBookableProvider(clinic.id, req.query.providerId);
+      if (!provider) throw httpError(400, "Choose a doctor for this clinic.");
+      const from = req.query.date || req.query.from;
+      const to = req.query.date || req.query.to || from;
+      if (!from || !to) throw httpError(400, "Provide a date or a from/to date range.");
+
+      const availability = await buildAvailability(clinic, from, to, { providerId: provider.id });
+      res.json({
+        ...availability,
+        provider: { id: provider.id, name: provider.name, specialty: provider.specialty },
+        days: availability.days.map((day) => ({
+          ...day,
+          slots: day.slots.map(({ appointmentId, ...slot }) => slot),
+        })),
+      });
+    }),
+  );
+
+  app.post(
+    "/api/public/clinics/:clinicId/appointments",
+    publicBookingLimiter,
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const provider = await findBookableProvider(clinic.id, req.body?.providerId);
+      if (!provider) throw httpError(400, "Choose a doctor for this clinic.");
+
+      const appointment = await bookAppointmentSlot(clinic.id, req.body?.startsAt, {
+        ...readBookingInput(req.body),
+        providerId: provider.id,
+      });
+      res.status(201).json({
+        message: "Your request was sent to the doctor for approval. You will be contacted once it is decided.",
+        appointment: {
+          id: appointment.id,
+          startsAt: appointment.startsAt,
+          endsAt: appointment.endsAt,
+          status: appointment.status,
+          doctor: provider.name,
+        },
       });
     }),
   );
@@ -461,3 +760,4 @@ export function registerClinicAvailabilityRoutes(
     return next(error);
   });
 }
+

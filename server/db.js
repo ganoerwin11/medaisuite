@@ -304,6 +304,8 @@ export const Appointment = sequelize.define(
     patientName: { type: DataTypes.STRING(160), allowNull: false, defaultValue: "" },
     contactPhone: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
     notes: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
+    decidedAt: { type: DataTypes.DATE, allowNull: true },
+    decisionNote: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
   },
   { tableName: "appointments" },
 );
@@ -453,6 +455,8 @@ Provider.hasMany(AvailabilitySlot, { foreignKey: "providerId" });
 AvailabilitySlot.belongsTo(Provider, { foreignKey: "providerId" });
 Provider.hasMany(Appointment, { foreignKey: "providerId" });
 Appointment.belongsTo(Provider, { foreignKey: "providerId" });
+Provider.hasMany(User, { foreignKey: "providerId", onDelete: "SET NULL" });
+User.belongsTo(Provider, { foreignKey: "providerId" });
 AvailabilitySlot.hasOne(Appointment, { foreignKey: "slotId" });
 Appointment.belongsTo(AvailabilitySlot, { foreignKey: "slotId" });
 Clinic.hasMany(Provider, { foreignKey: "clinicId", onDelete: "CASCADE" });
@@ -520,9 +524,14 @@ export async function connectAndSync() {
       ADD COLUMN IF NOT EXISTS "ends_at" TIMESTAMP WITH TIME ZONE,
       ADD COLUMN IF NOT EXISTS "patient_name" VARCHAR(160) NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS "contact_phone" VARCHAR(40) NOT NULL DEFAULT '',
-      ADD COLUMN IF NOT EXISTS "notes" TEXT NOT NULL DEFAULT '';
+      ADD COLUMN IF NOT EXISTS "notes" TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "provider_id" INTEGER REFERENCES "providers"("id") ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS "decided_at" TIMESTAMP WITH TIME ZONE,
+      ADD COLUMN IF NOT EXISTS "decision_note" TEXT NOT NULL DEFAULT '';
     ALTER TABLE "providers"
       ADD COLUMN IF NOT EXISTS "clinic_id" INTEGER REFERENCES "clinics"("id") ON DELETE CASCADE;
+    ALTER TABLE "users"
+      ADD COLUMN IF NOT EXISTS "provider_id" INTEGER REFERENCES "providers"("id") ON DELETE SET NULL;
     CREATE INDEX IF NOT EXISTS "appointments_clinic_id_starts_at"
       ON "appointments" ("clinic_id", "starts_at");
   `);

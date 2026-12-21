@@ -61,12 +61,7 @@ export function AuthProvider({ children }) {
     };
   }, [token, logout]);
 
-  async function login(email, password) {
-    const response = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
+  async function completeSignIn(response) {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(body.message || "Could not sign in.");
@@ -78,7 +73,27 @@ export function AuthProvider({ children }) {
     return body.user;
   }
 
-  const value = { user, status, login, logout, apiFetch };
+  async function login(email, password) {
+    return completeSignIn(
+      await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      }),
+    );
+  }
+
+  async function loginWithGoogle(credential) {
+    return completeSignIn(
+      await fetch("/api/auth/google", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential }),
+      }),
+    );
+  }
+
+  const value = { user, status, login, loginWithGoogle, logout, apiFetch };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

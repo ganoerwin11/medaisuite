@@ -614,6 +614,9 @@
     .login-card input:focus { border-color: #aaa1f5; box-shadow: 0 0 0 3px rgba(113,100,237,.1); outline: none; }
     .login-card .primary-button { width: 100%; justify-content: center; margin-top: 4px; }
     .login-error { margin: 0; color: #e0566f; font-size: 9px; font-weight: 650; }
+    .login-google { display: flex; width: 100%; justify-content: center; min-height: 40px; }
+    .login-divider { display: flex; width: 100%; align-items: center; gap: 10px; color: var(--muted); font-size: 9px; }
+    .login-divider::before, .login-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
     .login-note { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 9px; }
     .login-note svg { width: 15px; height: 15px; flex: 0 0 auto; }
     body.dark-mode .login-card input { border-color: rgba(209, 219, 242, .12); background: rgba(255,255,255,.055); color: #c1cadd; }

@@ -1,15 +1,39 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "./AuthContext.jsx";
+import { fetchClinics, fetchProviders } from "../calendar/availabilityApi.js";
 
-const ROLES = ["admin", "staff"];
+const ROLES = ["admin", "staff", "doctor"];
 
 export function UserManagement({ onToast }) {
   const { apiFetch, user: currentUser } = useAuth();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ fullName: "", email: "", password: "", role: "staff" });
+  const [form, setForm] = useState({ fullName: "", email: "", password: "", role: "staff", providerId: "" });
   const [creating, setCreating] = useState(false);
+  const [providers, setProviders] = useState([]);
+  const [clinics, setClinics] = useState([]);
+  const [doctorForm, setDoctorForm] = useState({ name: "", specialty: "", clinicId: "" });
+  const [creatingDoctor, setCreatingDoctor] = useState(false);
+
+  async function loadProviders() {
+    try {
+      setProviders(await fetchProviders(apiFetch));
+    } catch {
+      setProviders([]);
+    }
+  }
+
+  useEffect(() => {
+    loadProviders();
+    fetchClinics(apiFetch)
+      .then((items) => {
+        setClinics(items);
+        setDoctorForm((current) => ({ ...current, clinicId: current.clinicId || String(items[0]?.id || "") }));
+      })
+      .catch(() => setClinics([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function loadUsers() {
     setLoading(true);
@@ -46,13 +70,36 @@ export function UserManagement({ onToast }) {
       if (!response.ok) {
         throw new Error(body.message || "Could not create the user.");
       }
-      setForm({ fullName: "", email: "", password: "", role: "staff" });
+      setForm({ fullName: "", email: "", password: "", role: "staff", providerId: "" });
       onToast?.(`${body.fullName} was added to the workspace.`);
       await loadUsers();
     } catch (createError) {
       onToast?.(createError.message || "Could not create the user.");
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function handleCreateDoctor(event) {
+    event.preventDefault();
+    setCreatingDoctor(true);
+    try {
+      const response = await apiFetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(doctorForm),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.message || "Could not add the doctor.");
+      }
+      setDoctorForm((current) => ({ ...current, name: "", specialty: "" }));
+      onToast?.(`${body.name} was added as a doctor.`);
+      await loadProviders();
+    } catch (createError) {
+      onToast?.(createError.message || "Could not add the doctor.");
+    } finally {
+      setCreatingDoctor(false);
     }
   }
 
@@ -121,6 +168,21 @@ export function UserManagement({ onToast }) {
                         </option>
                       ))}
                     </select>
+                    {row.role === "doctor" && (
+                      <select
+                        aria-label={`Doctor record for ${row.fullName}`}
+                        value={row.providerId ?? ""}
+                        onChange={(event) => updateUser(row.id, { providerId: Number(event.target.value) })}
+                      >
+                        {row.providerId == null && <option value="">Not linked</option>}
+                        {providers.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
                   </td>
                   <td>{row.active ? "Active" : "Disabled"}</td>
                   <td>{row.lastLoginAt ? new Date(row.lastLoginAt).toLocaleString() : "Never"}</td>
@@ -190,9 +252,76 @@ export function UserManagement({ onToast }) {
               ))}
             </select>
           </label>
+          {form.role === "doctor" && (
+            <label>
+              <span>Doctor record</span>
+              <select
+                value={form.providerId}
+                onChange={(event) => setForm((current) => ({ ...current, providerId: event.target.value }))}
+                required
+              >
+                <option value="">Choose a doctor</option>
+                {providers.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {provider.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="questionnaire-actions">
             <button type="submit" className="primary-button" disabled={creating}>
               {creating ? "Adding…" : "Add staff account"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="module-panel glass">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Add a doctor</h2>
+            <p className="panel-subtitle">
+              Doctors receive booking requests and approve or decline them. Link a doctor account to this record.
+            </p>
+          </div>
+        </div>
+        <form className="questionnaire-grid" onSubmit={handleCreateDoctor}>
+          <label>
+            <span>Doctor name</span>
+            <input
+              type="text"
+              value={doctorForm.name}
+              onChange={(event) => setDoctorForm((current) => ({ ...current, name: event.target.value }))}
+              required
+            />
+          </label>
+          <label>
+            <span>Specialty</span>
+            <input
+              type="text"
+              value={doctorForm.specialty}
+              onChange={(event) => setDoctorForm((current) => ({ ...current, specialty: event.target.value }))}
+            />
+          </label>
+          <label>
+            <span>Clinic</span>
+            <select
+              value={doctorForm.clinicId}
+              onChange={(event) => setDoctorForm((current) => ({ ...current, clinicId: event.target.value }))}
+              required
+            >
+              {!clinics.length && <option value="">No clinics registered</option>}
+              {clinics.map((clinic) => (
+                <option key={clinic.id} value={clinic.id}>
+                  {clinic.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="questionnaire-actions">
+            <button type="submit" className="primary-button" disabled={creatingDoctor || !clinics.length}>
+              {creatingDoctor ? "Adding…" : "Add doctor"}
             </button>
           </div>
         </form>

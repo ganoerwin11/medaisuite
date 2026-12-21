@@ -34,6 +34,85 @@ export function ClinicSelector({ clinics, value, onChange, disabled }) {
   );
 }
 
+export function ProviderSelector({ providers, value, onChange, disabled }) {
+  return (
+    <label className="calendar-field provider-select">
+      <span>Doctor</span>
+      <select value={value} onChange={(event) => onChange(event.target.value)} disabled={disabled}>
+        {!providers.length && <option value="">No doctors with accounts</option>}
+        {providers.map((provider) => (
+          <option key={provider.id} value={provider.id}>
+            {provider.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+export function PendingApprovals({ appointments, canDecide, busyId, onDecide }) {
+  return (
+    <section className="calendar-panel approval-panel" aria-labelledby="pending-approvals-title">
+      <div className="approval-heading">
+        <div>
+          <p className="calendar-eyebrow">Approvals</p>
+          <h2 id="pending-approvals-title">Pending appointment requests</h2>
+        </div>
+        {!canDecide && <span className="approval-note">Only the assigned doctor can approve or decline.</span>}
+      </div>
+      {!appointments.length ? (
+        <p className="approval-empty">No appointment requests are waiting for a decision.</p>
+      ) : (
+        <ul className="approval-list">
+          {appointments.map((appointment) => (
+            <li key={appointment.id} className="approval-row">
+              <div>
+                <strong>{appointment.patientName || "Unnamed patient"}</strong>
+                <span>{appointment.visitType || "General appointment"}</span>
+              </div>
+              <div>
+                <span>
+                  {new Date(appointment.startsAt).toLocaleString(undefined, {
+                    weekday: "short",
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                    timeZone: appointment.Clinic?.timezone,
+                  })}
+                </span>
+                <span>{appointment.Provider?.name} · {appointment.Clinic?.name}</span>
+                {appointment.contactPhone && <span><Phone aria-hidden="true" /> {appointment.contactPhone}</span>}
+              </div>
+              {canDecide && (
+                <div className="approval-actions">
+                  <button
+                    type="button"
+                    className="calendar-primary-button"
+                    disabled={busyId === appointment.id}
+                    onClick={() => onDecide(appointment, "confirm")}
+                  >
+                    <Check aria-hidden="true" /> Confirm
+                  </button>
+                  <button
+                    type="button"
+                    className="calendar-secondary-button"
+                    disabled={busyId === appointment.id}
+                    onClick={() => onDecide(appointment, "decline")}
+                  >
+                    <X aria-hidden="true" /> Decline
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+
 export function ClinicSummary({ clinic }) {
   if (!clinic) return null;
   return (
@@ -94,6 +173,7 @@ export function AvailabilityLegend() {
 
 export function BookingDialog({
   clinic,
+  provider,
   date,
   slots,
   selectedSlot,
@@ -118,7 +198,10 @@ export function BookingDialog({
         </button>
         <p className="calendar-eyebrow">Reserve appointment</p>
         <h2 id="calendar-booking-title">{clinic?.name}</h2>
-        <p className="calendar-booking-date">{displayDate(date, { weekday: "long", month: "long" })}</p>
+        <p className="calendar-booking-date">
+          {displayDate(date, { weekday: "long", month: "long" })}
+          {provider && <> · with {provider.name}</>}
+        </p>
 
         <div className="booking-times" aria-label="Available appointment times">
           {slots.filter((slot) => slot.status === "available").map((slot) => (

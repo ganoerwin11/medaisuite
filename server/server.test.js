@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRateLimiter } from "./clinicAvailability.js";
 
 process.env.NODE_ENV = "test";
 const {
@@ -354,6 +355,75 @@ test("operating time ranges require valid increasing times", () => {
   assert.equal(validateTimeRange("17:00", "08:00"), false);
   assert.equal(validateTimeRange("8:00", "17:00"), false);
   assert.equal(validateTimeRange("09:00", "09:00"), false);
+});
+
+test("public booking endpoints are available without login but need a database", async () => {
+  await withServer(async (port) => {
+    const listing = await fetch(`http://127.0.0.1:${port}/api/public/clinics`);
+    assert.equal(listing.status, 503);
+    const booking = await fetch(`http://127.0.0.1:${port}/api/public/clinics/1/appointments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ startsAt: "2026-12-01T09:00:00Z", providerId: 1 }),
+    });
+    assert.equal(booking.status, 503);
+  });
+});
+
+test("Google sign-in reports unavailable when no Google client ID is configured", async () => {
+  const savedClientId = process.env.GOOGLE_CLIENT_ID;
+  delete process.env.GOOGLE_CLIENT_ID;
+  try {
+    await withServer(async (port) => {
+      const config = await fetch(`http://127.0.0.1:${port}/api/auth/google-config`);
+      assert.equal(config.status, 200);
+      assert.deepEqual(await config.json(), { clientId: null });
+      const signIn = await fetch(`http://127.0.0.1:${port}/api/auth/google`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credential: "not-a-token" }),
+      });
+      assert.equal(signIn.status, 503);
+    });
+  } finally {
+    if (savedClientId !== undefined) process.env.GOOGLE_CLIENT_ID = savedClientId;
+  }
+});
+
+test("only doctors can approve or decline appointment requests", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/appointments/1/decision`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ decision: "confirm" }),
+    });
+    assert.equal(response.status, 403);
+  });
+});
+
+test("public booking rate limiter rejects requests after the window quota", () => {
+  const limiter = createRateLimiter({ windowMs: 60_000, max: 2 });
+  const req = { ip: "203.0.113.7" };
+  const statuses = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const res = {
+      statusCode: 200,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json() {
+        statuses.push(this.statusCode);
+        return this;
+      },
+      set() {
+        return this;
+      },
+    };
+    limiter(req, res, () => statuses.push("next"));
+  }
+  assert.deepEqual(statuses, ["next", "next", 429]);
 });
 
 test("standalone loader is served without exposing server secrets", async () => {
