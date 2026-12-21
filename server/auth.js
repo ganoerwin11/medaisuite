@@ -5,7 +5,9 @@ import { User } from "./db.js";
 const SALT_ROUNDS = 10;
 const JWT_SECRET = process.env.JWT_SECRET || "dev-insecure-secret-change-me";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "8h";
-export const ROLES = ["admin", "staff", "doctor"];
+export const ROLES = ["admin", "staff", "doctor", "client"];
+// Roles that can see clinic-wide data. Clients only see their own appointments.
+export const STAFF_ROLES = ["admin", "staff", "doctor"];
 export const FALLBACK_ADMIN_ID = "fallback-admin";
 
 export async function hashPassword(password) {

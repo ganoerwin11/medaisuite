@@ -33,6 +33,7 @@ import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
+import { ClientPortal } from "./calendar/ClientPortal.jsx";
 import { Bot } from "lucide-react";
 
 const navigation = [
@@ -262,9 +263,10 @@ function LoadingScreen() {
 }
 
 function App() {
-  const { status } = useAuth();
+  const { status, user } = useAuth();
   if (status === "loading") return <LoadingScreen />;
   if (status !== "signedIn") return <Login />;
+  if (user?.role === "client") return <ClientPortal />;
   return <Dashboard />;
 }
 

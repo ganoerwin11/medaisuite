@@ -36,6 +36,7 @@ import {
 import { getGoogleClientId, verifyGoogleCredential } from "./googleAuth.js";
 import {
   ROLES,
+  STAFF_ROLES,
   createAuthMiddleware,
   ensureDefaultAdmin,
   findUserForLogin,
@@ -1356,7 +1357,7 @@ app.post("/api/auth/google", async (req, res) => {
       fullName: account.name.slice(0, 120),
       email: account.email,
       passwordHash: await hashPassword(randomBytes(32).toString("hex")),
-      role: "doctor",
+      role: "client",
       active: true,
     });
   }
@@ -1454,7 +1455,7 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
   res.json(sanitizeUser(user));
 });
 
-app.get("/api/voice/twilio/status", requireAuth, async (_req, res) => {
+app.get("/api/voice/twilio/status", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   const base = {
     phoneNumber: toE164(process.env.TWILIO_PHONE_NUMBER) || null,
     webhookUrl: process.env.TWILIO_WEBHOOK_URL || null,
@@ -1517,12 +1518,12 @@ async function generateAiGreeting(from) {
   }
 }
 
-app.get("/api/receptionist/questions", requireAuth, async (_req, res) => {
+app.get("/api/receptionist/questions", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   receptionistQuestions = await readReceptionistQuestions();
   res.json(receptionistQuestions);
 });
 
-app.post("/api/receptionist/questions", requireAuth, async (req, res) => {
+app.post("/api/receptionist/questions", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
   const incoming = Array.isArray(req.body)
     ? req.body
     : Array.isArray(req.body?.questions)
@@ -1749,11 +1750,11 @@ app.post("/api/voice/twilio/status", async (req, res) => {
   res.sendStatus(204);
 });
 
-app.get("/api/receptionist/settings", requireAuth, async (_req, res) => {
+app.get("/api/receptionist/settings", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   res.json(await readReceptionistSettings());
 });
 
-app.put("/api/receptionist/settings", requireAuth, async (req, res) => {
+app.put("/api/receptionist/settings", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
   let next;
   try {
     next = mergeSettingsPatch(await readReceptionistSettings(), req.body || {});
@@ -1776,7 +1777,7 @@ app.put("/api/receptionist/settings", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/api/voice/twilio/call", requireAuth, async (req, res) => {
+app.post("/api/voice/twilio/call", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
   if (!twilioClient) {
     return res.status(400).json({
       message:
@@ -2201,11 +2202,11 @@ async function saveReceptionistQuestions(nextQuestions) {
   return receptionistQuestions;
 }
 
-app.get("/api/orders", requireAuth, async (_req, res) => {
+app.get("/api/orders", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   res.json(await readOrders());
 });
 
-app.get("/api/calls", requireAuth, async (_req, res) => {
+app.get("/api/calls", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   res.json(await readCalls());
 });
 
@@ -2251,7 +2252,7 @@ app.post("/api/voice/calls/incoming", async (req, res) => {
   res.status(201).json(call);
 });
 
-app.post("/api/voice/calls/:callId/transfer", requireAuth, async (req, res) => {
+app.post("/api/voice/calls/:callId/transfer", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
   const { destination = "front-desk" } = req.body || {};
   res.json({
     ok: true,
@@ -2261,7 +2262,7 @@ app.post("/api/voice/calls/:callId/transfer", requireAuth, async (req, res) => {
   });
 });
 
-app.get("/api/voice/calls/:callId/transcript", requireAuth, async (req, res) => {
+app.get("/api/voice/calls/:callId/transcript", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
   const call = (await readCalls()).find(
     (entry) => entry.id === req.params.callId,
   );

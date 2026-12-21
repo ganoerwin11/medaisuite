@@ -1,4 +1,5 @@
 import moment from "moment-timezone";
+import { STAFF_ROLES } from "./auth.js";
 import {
   Appointment,
   Clinic,
@@ -375,7 +376,7 @@ export function localDateTimeToISO(date, time, timezone) {
 export async function bookAppointmentSlot(
   clinicId,
   startsAtISO,
-  { patientName, contactPhone, visitType, notes, callId, providerId } = {},
+  { patientName, contactPhone, visitType, notes, callId, providerId, userId } = {},
 ) {
   const startsAt = moment(startsAtISO, moment.ISO_8601, true);
   if (!patientName || !contactPhone || !startsAt.isValid()) {
@@ -434,6 +435,7 @@ export async function bookAppointmentSlot(
         notes: notes || "",
         status: "Pending",
         providerId: providerId || null,
+        userId: userId || null,
       },
       { transaction },
     );
@@ -511,6 +513,7 @@ export function registerClinicAvailabilityRoutes(
   app.get(
     "/api/clinics/:clinicId/appointments",
     requireAuth,
+    requireRole(...STAFF_ROLES),
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const clinic = await Clinic.findByPk(req.params.clinicId);
@@ -536,6 +539,7 @@ export function registerClinicAvailabilityRoutes(
   app.post(
     "/api/clinics/:clinicId/appointments",
     requireAuth,
+    requireRole(...STAFF_ROLES),
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const provider = await findBookableProvider(req.params.clinicId, req.body?.providerId);
@@ -551,6 +555,48 @@ export function registerClinicAvailabilityRoutes(
         message: "Appointment time reserved and is awaiting doctor approval.",
         appointment,
       });
+    }),
+  );
+
+  // Clients book and view only their own appointments.
+  app.post(
+    "/api/client/clinics/:clinicId/appointments",
+    requireAuth,
+    requireRole("client"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const provider = await findBookableProvider(clinic.id, req.body?.providerId);
+      if (!provider) throw httpError(400, "Choose a doctor for this clinic.");
+      const appointment = await bookAppointmentSlot(clinic.id, req.body?.startsAt, {
+        ...readBookingInput(req.body),
+        providerId: provider.id,
+        userId: req.user.id,
+      });
+      res.status(201).json({
+        message: "Your request was sent to the doctor for approval.",
+        appointment,
+      });
+    }),
+  );
+
+  app.get(
+    "/api/client/appointments",
+    requireAuth,
+    requireRole("client"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const appointments = await Appointment.findAll({
+        where: { userId: req.user.id },
+        include: [
+          { model: Provider, attributes: ["id", "name"] },
+          { model: Clinic, attributes: ["id", "name", "timezone"] },
+        ],
+        order: [["startsAt", "DESC"]],
+        limit: 100,
+      });
+      res.json(appointments);
     }),
   );
 

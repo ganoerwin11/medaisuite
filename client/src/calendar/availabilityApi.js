@@ -82,3 +82,18 @@ export async function submitPublicBooking(clinicId, payload) {
     body: JSON.stringify(payload),
   });
 }
+
+// Signed-in clients book and list only their own appointments.
+export async function submitClientBooking(apiFetch, clinicId, payload) {
+  return responseJson(
+    await apiFetch(`/api/client/clinics/${encodeURIComponent(clinicId)}/appointments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+export async function fetchClientAppointments(apiFetch) {
+  return responseJson(await apiFetch("/api/client/appointments"));
+}

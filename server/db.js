@@ -306,6 +306,7 @@ export const Appointment = sequelize.define(
     notes: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
     decidedAt: { type: DataTypes.DATE, allowNull: true },
     decisionNote: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
+    userId: { type: DataTypes.INTEGER, allowNull: true },
   },
   { tableName: "appointments" },
 );
@@ -457,6 +458,8 @@ Provider.hasMany(Appointment, { foreignKey: "providerId" });
 Appointment.belongsTo(Provider, { foreignKey: "providerId" });
 Provider.hasMany(User, { foreignKey: "providerId", onDelete: "SET NULL" });
 User.belongsTo(Provider, { foreignKey: "providerId" });
+User.hasMany(Appointment, { foreignKey: "userId", onDelete: "SET NULL" });
+Appointment.belongsTo(User, { foreignKey: "userId" });
 AvailabilitySlot.hasOne(Appointment, { foreignKey: "slotId" });
 Appointment.belongsTo(AvailabilitySlot, { foreignKey: "slotId" });
 Clinic.hasMany(Provider, { foreignKey: "clinicId", onDelete: "CASCADE" });
@@ -527,7 +530,8 @@ export async function connectAndSync() {
       ADD COLUMN IF NOT EXISTS "notes" TEXT NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS "provider_id" INTEGER REFERENCES "providers"("id") ON DELETE SET NULL,
       ADD COLUMN IF NOT EXISTS "decided_at" TIMESTAMP WITH TIME ZONE,
-      ADD COLUMN IF NOT EXISTS "decision_note" TEXT NOT NULL DEFAULT '';
+      ADD COLUMN IF NOT EXISTS "decision_note" TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "user_id" INTEGER REFERENCES "users"("id") ON DELETE SET NULL;
     ALTER TABLE "providers"
       ADD COLUMN IF NOT EXISTS "clinic_id" INTEGER REFERENCES "clinics"("id") ON DELETE CASCADE;
     ALTER TABLE "users"

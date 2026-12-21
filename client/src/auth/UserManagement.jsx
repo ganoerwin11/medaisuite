@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "./AuthContext.jsx";
 import { fetchClinics, fetchProviders } from "../calendar/availabilityApi.js";
 
-const ROLES = ["admin", "staff", "doctor"];
+const ROLES = ["admin", "staff", "doctor", "client"];
 
 export function UserManagement({ onToast }) {
   const { apiFetch, user: currentUser } = useAuth();

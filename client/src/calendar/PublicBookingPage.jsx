@@ -8,7 +8,8 @@ import {
 import { formatTime, toDateKey } from "./calendarDate.js";
 import "./availability-calendar.css";
 
-export function PublicBookingPage() {
+export function PublicBookingPage({ submitBooking = submitPublicBooking, embedded = false }) {
+  const Wrapper = embedded ? "div" : "main";
   const [clinics, setClinics] = useState([]);
   const [clinicId, setClinicId] = useState("");
   const [providers, setProviders] = useState([]);
@@ -88,7 +89,7 @@ export function PublicBookingPage() {
     setSubmitting(true);
     setBookingError("");
     try {
-      const body = await submitPublicBooking(clinicId, {
+      const body = await submitBooking(clinicId, {
         providerId,
         startsAt: selectedSlot.startsAt,
         patientName: form.get("patientName"),
@@ -111,7 +112,7 @@ export function PublicBookingPage() {
   }
 
   return (
-    <main className="public-booking">
+    <Wrapper className="public-booking">
       <section className="calendar-panel public-booking-card">
         <p className="calendar-eyebrow">Online booking</p>
         <h1>Request an appointment</h1>
@@ -200,7 +201,7 @@ export function PublicBookingPage() {
           </form>
         )}
       </section>
-    </main>
+    </Wrapper>
   );
 }
 

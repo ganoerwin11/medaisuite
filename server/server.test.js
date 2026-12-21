@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRateLimiter } from "./clinicAvailability.js";
+import { STAFF_ROLES, createAuthMiddleware } from "./auth.js";
 
 process.env.NODE_ENV = "test";
 const {
@@ -400,6 +401,27 @@ test("only doctors can approve or decline appointment requests", async () => {
     });
     assert.equal(response.status, 403);
   });
+});
+
+test("clients are blocked from staff-only routes by the role guard", () => {
+  assert.equal(STAFF_ROLES.includes("client"), false);
+  const { requireRole } = createAuthMiddleware(() => false);
+  const guard = requireRole(...STAFF_ROLES);
+  const run = (role) => {
+    let status = null;
+    let nextCalled = false;
+    const res = {
+      status(code) {
+        status = code;
+        return { json() {} };
+      },
+    };
+    guard({ user: { role } }, res, () => (nextCalled = true));
+    return nextCalled ? "allowed" : status;
+  };
+  assert.equal(run("client"), 403);
+  assert.equal(run("doctor"), "allowed");
+  assert.equal(run("admin"), "allowed");
 });
 
 test("public booking rate limiter rejects requests after the window quota", () => {
