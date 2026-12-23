@@ -120,6 +120,21 @@ export function UserManagement({ onToast }) {
     }
   }
 
+  async function deleteUser(row) {
+    if (!window.confirm(`Delete ${row.fullName}? This cannot be undone.`)) return;
+    try {
+      const response = await apiFetch(`/api/auth/users/${row.id}`, { method: "DELETE" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message || "Could not delete the user.");
+      }
+      setUsers((current) => current.filter((item) => item.id !== row.id));
+      onToast?.(`${row.fullName} was deleted.`);
+    } catch (deleteError) {
+      onToast?.(deleteError.message || "Could not delete the user.");
+    }
+  }
+
   return (
     <div className="content">
       <section className="module-panel glass">
@@ -194,6 +209,14 @@ export function UserManagement({ onToast }) {
                       disabled={row.id === currentUser?.id}
                     >
                       {row.active ? "Disable" : "Enable"}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button remove-button"
+                      onClick={() => deleteUser(row)}
+                      disabled={row.id === currentUser?.id}
+                    >
+                      Delete
                     </button>
                   </td>
                 </tr>

@@ -325,6 +325,19 @@ test("user management endpoints require an admin session and a connected databas
   });
 });
 
+test("deleting a user requires an admin session and a connected database", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/auth/users/123`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    // No database is connected in the test environment, so the request correctly
+    // reports 503 rather than 403 (the admin role check passes) or 404.
+    assert.equal(response.status, 503);
+  });
+});
+
 test("assistant and widget endpoints are database-aware and remain protected", async () => {
   await withServer(async (port) => {
     const token = await login(port);

@@ -1455,6 +1455,21 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
   res.json(sanitizeUser(user));
 });
 
+app.delete("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  if (!requireDatabase(res)) return;
+
+  const user = await User.findByPk(req.params.id);
+  if (!user) {
+    return res.status(404).json({ message: "User not found." });
+  }
+  if (user.id === req.user.id) {
+    return res.status(400).json({ message: "You cannot delete your own account." });
+  }
+
+  await user.destroy();
+  res.sendStatus(204);
+});
+
 app.get("/api/voice/twilio/status", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
   const base = {
     phoneNumber: toE164(process.env.TWILIO_PHONE_NUMBER) || null,
