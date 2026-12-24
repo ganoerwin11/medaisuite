@@ -804,13 +804,11 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
 
   useEffect(() => {
     if (!clinicId) return undefined;
-    if (!providerId) {
-      setAvailability(null);
-      setLoading(false);
-      return undefined;
-    }
+    // Without a doctor selected, this still fetches clinic-wide availability (the
+    // server omits per-doctor narrowing), so clinic hours and closures show immediately
+    // even before any doctor is added.
     const controller = new AbortController();
-    const cacheKey = `${clinicId}:${providerId}:${range.from}:${range.to}`;
+    const cacheKey = `${clinicId}:${providerId || "clinic"}:${range.from}:${range.to}`;
     let active = true;
     setLoading(true);
     setError("");
