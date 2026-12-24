@@ -1,7 +1,7 @@
 .availability-module {
   display: grid;
   gap: 20px;
-  width: min(1440px, 100%);
+  width: 100%;
   padding: 28px clamp(18px, 3vw, 42px) 40px;
   margin: 0 auto;
 }

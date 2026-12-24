@@ -240,7 +240,7 @@
     .icon-button:hover { color: var(--purple); background: #fff; }
     .notification-dot { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border: 1.5px solid white; border-radius: 50%; background: #f0788f; }
     .mobile-menu { display: none; }
-    .content { width: min(1440px, 100%); padding: 30px 38px 38px; margin: 0 auto; }
+    .content { width: 100%; padding: 30px 38px 38px; margin: 0 auto; }
     .welcome-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
     h1 { margin: 0; font-size: 23px; font-weight: 730; letter-spacing: -.8px; }
     .welcome-copy { margin: 7px 0 0; color: var(--muted); font-size: 11px; }
