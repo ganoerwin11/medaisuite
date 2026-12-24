@@ -97,3 +97,57 @@ export async function submitClientBooking(apiFetch, clinicId, payload) {
 export async function fetchClientAppointments(apiFetch) {
   return responseJson(await apiFetch("/api/client/appointments"));
 }
+
+async function sendJson(apiFetch, path, method, body) {
+  const options = { method };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  return responseJson(await apiFetch(path, options));
+}
+
+export async function fetchClinicSchedules(apiFetch, clinicId) {
+  return sendJson(apiFetch, `/api/clinics/${encodeURIComponent(clinicId)}/schedules`, "GET");
+}
+
+export async function saveClinicSchedules(apiFetch, clinicId, days) {
+  return sendJson(apiFetch, `/api/clinics/${encodeURIComponent(clinicId)}/schedules`, "PUT", { days });
+}
+
+export async function fetchProviderSchedule(apiFetch, providerId) {
+  return sendJson(apiFetch, `/api/providers/${encodeURIComponent(providerId)}/schedule`, "GET");
+}
+
+export async function saveProviderSchedule(apiFetch, providerId, days) {
+  return sendJson(apiFetch, `/api/providers/${encodeURIComponent(providerId)}/schedule`, "PUT", { days });
+}
+
+export async function fetchCalendarEntries(apiFetch, clinicId, from, to) {
+  const query = new URLSearchParams({ from, to });
+  return sendJson(apiFetch, `/api/clinics/${encodeURIComponent(clinicId)}/calendar?${query}`, "GET");
+}
+
+export async function createClosure(apiFetch, clinicId, payload) {
+  return sendJson(apiFetch, `/api/clinics/${encodeURIComponent(clinicId)}/closures`, "POST", payload);
+}
+
+export async function updateClosure(apiFetch, closureId, payload) {
+  return sendJson(apiFetch, `/api/closures/${encodeURIComponent(closureId)}`, "PUT", payload);
+}
+
+export async function deleteClosure(apiFetch, closureId) {
+  return sendJson(apiFetch, `/api/closures/${encodeURIComponent(closureId)}`, "DELETE");
+}
+
+export async function createCalendarEvent(apiFetch, clinicId, payload) {
+  return sendJson(apiFetch, `/api/clinics/${encodeURIComponent(clinicId)}/events`, "POST", payload);
+}
+
+export async function updateCalendarEvent(apiFetch, eventId, payload) {
+  return sendJson(apiFetch, `/api/events/${encodeURIComponent(eventId)}`, "PUT", payload);
+}
+
+export async function deleteCalendarEvent(apiFetch, eventId) {
+  return sendJson(apiFetch, `/api/events/${encodeURIComponent(eventId)}`, "DELETE");
+}

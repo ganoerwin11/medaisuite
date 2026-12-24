@@ -4,6 +4,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   CalendarDays,
+  CalendarRange,
   Check,
   ChevronDown,
   Download,
@@ -33,6 +34,7 @@ import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
+import { ManageCalendar } from "./calendar/ManageCalendar.jsx";
 import { ClientPortal } from "./calendar/ClientPortal.jsx";
 import { Bot } from "lucide-react";
 
@@ -52,6 +54,11 @@ const navigation = [
     label: "Availability Calendar",
     icon: CalendarDays,
     view: "calendar",
+  },
+  {
+    label: "Manage Calendar",
+    icon: CalendarRange,
+    view: "manage-calendar",
   },
   {
     label: "Question Setup",
@@ -812,6 +819,8 @@ function Dashboard() {
           <VoiceWidgetManager onToast={setToast} />
         ) : view === "calendar" ? (
           <AvailabilityCalendar onToast={setToast} />
+        ) : view === "manage-calendar" ? (
+          <ManageCalendar onToast={setToast} />
         ) : (
           <Receptionist
             providerAdapter={telephonyAdapter}

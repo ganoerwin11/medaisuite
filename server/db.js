@@ -273,6 +273,22 @@ export const ClinicClosure = sequelize.define(
   },
 );
 
+// Informational calendar entries (meetings, training, notes). They do not block bookings.
+export const CalendarEvent = sequelize.define(
+  "CalendarEvent",
+  {
+    title: { type: DataTypes.STRING(160), allowNull: false },
+    date: { type: DataTypes.DATEONLY, allowNull: false },
+    startTime: { type: DataTypes.STRING(5), allowNull: true },
+    endTime: { type: DataTypes.STRING(5), allowNull: true },
+    notes: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
+  },
+  {
+    tableName: "calendar_events",
+    indexes: [{ fields: ["clinic_id", "date"] }],
+  },
+);
+
 export const Provider = sequelize.define(
   "Provider",
   {
@@ -280,6 +296,20 @@ export const Provider = sequelize.define(
     specialty: { type: DataTypes.STRING(120), allowNull: false, defaultValue: "" },
   },
   { tableName: "providers" },
+);
+
+// A doctor's working hours on one weekday. A doctor with no rows uses the clinic's hours.
+export const ProviderSchedule = sequelize.define(
+  "ProviderSchedule",
+  {
+    dayOfWeek: { type: DataTypes.INTEGER, allowNull: false },
+    startTime: { type: DataTypes.STRING(5), allowNull: false },
+    endTime: { type: DataTypes.STRING(5), allowNull: false },
+  },
+  {
+    tableName: "provider_schedules",
+    indexes: [{ unique: true, fields: ["provider_id", "day_of_week"] }],
+  },
 );
 
 export const AvailabilitySlot = sequelize.define(
@@ -478,6 +508,11 @@ Clinic.hasMany(ClinicClosure, {
   onDelete: "CASCADE",
 });
 ClinicClosure.belongsTo(Clinic, { foreignKey: "clinicId", as: "clinic" });
+Clinic.hasMany(CalendarEvent, { foreignKey: "clinicId", as: "events", onDelete: "CASCADE" });
+CalendarEvent.belongsTo(Clinic, { foreignKey: "clinicId", as: "clinic" });
+CalendarEvent.belongsTo(Provider, { foreignKey: "providerId", as: "provider" });
+Provider.hasMany(ProviderSchedule, { foreignKey: "providerId", as: "schedules", onDelete: "CASCADE" });
+ProviderSchedule.belongsTo(Provider, { foreignKey: "providerId", as: "provider" });
 Call.belongsTo(Patient, { foreignKey: "patientId" });
 
 Assistant.hasOne(AssistantConfiguration, { foreignKey: "assistantId", as: "configuration", onDelete: "CASCADE" });

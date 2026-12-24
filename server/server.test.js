@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRateLimiter } from "./clinicAvailability.js";
+import { createRateLimiter, resolveDayHours } from "./clinicAvailability.js";
 import { STAFF_ROLES, createAuthMiddleware } from "./auth.js";
 
 process.env.NODE_ENV = "test";
@@ -369,6 +369,23 @@ test("operating time ranges require valid increasing times", () => {
   assert.equal(validateTimeRange("17:00", "08:00"), false);
   assert.equal(validateTimeRange("8:00", "17:00"), false);
   assert.equal(validateTimeRange("09:00", "09:00"), false);
+});
+
+test("doctor hours narrow the clinic's hours and fall back to clinic hours when unset", () => {
+  const clinic = { openingTime: "08:00", closingTime: "17:00" };
+  assert.deepEqual(
+    resolveDayHours(clinic, { startTime: "10:00", endTime: "19:00" }, true).hours,
+    { openingTime: "10:00", closingTime: "17:00" },
+  );
+  assert.deepEqual(resolveDayHours(clinic, null, false).hours, {
+    openingTime: "08:00",
+    closingTime: "17:00",
+  });
+  assert.equal(resolveDayHours(clinic, undefined, true).reason, "Doctor is not scheduled on this day.");
+  assert.equal(
+    resolveDayHours(clinic, { startTime: "17:00", endTime: "18:00" }, true).reason,
+    "Doctor hours do not overlap clinic hours.",
+  );
 });
 
 test("public booking endpoints are available without login but need a database", async () => {

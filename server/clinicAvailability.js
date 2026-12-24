@@ -2,11 +2,13 @@ import moment from "moment-timezone";
 import { STAFF_ROLES } from "./auth.js";
 import {
   Appointment,
+  CalendarEvent,
   Clinic,
   ClinicClosure,
   ClinicSchedule,
   Op,
   Provider,
+  ProviderSchedule,
   User,
   sequelize,
 } from "./db.js";
@@ -132,6 +134,31 @@ export function validateTimeRange(openingTime, closingTime) {
   return true;
 }
 
+// Narrows a clinic's hours to one doctor's hours for the same weekday. Times are zero-padded
+// "HH:mm" strings, so plain string comparison orders them correctly.
+// When the doctor has no schedule rows at all, the clinic's hours are used unchanged.
+export function resolveDayHours(clinicSchedule, doctorDay, hasDoctorSchedule) {
+  if (!clinicSchedule) return { reason: "Clinic is closed." };
+  let hours = {
+    openingTime: clinicSchedule.openingTime,
+    closingTime: clinicSchedule.closingTime,
+  };
+  if (hasDoctorSchedule) {
+    if (!doctorDay) return { reason: "Doctor is not scheduled on this day." };
+    hours = {
+      openingTime: doctorDay.startTime > hours.openingTime ? doctorDay.startTime : hours.openingTime,
+      closingTime: doctorDay.endTime < hours.closingTime ? doctorDay.endTime : hours.closingTime,
+    };
+    if (!validateTimeRange(hours.openingTime, hours.closingTime)) {
+      return { reason: "Doctor hours do not overlap clinic hours." };
+    }
+  }
+  if (!validateTimeRange(hours.openingTime, hours.closingTime)) {
+    return { reason: "Invalid operating schedule." };
+  }
+  return { hours };
+}
+
 function localDateTime(date, time, timezone) {
   return moment.tz(`${date} ${time}`, "YYYY-MM-DD HH:mm", timezone);
 }
@@ -172,7 +199,7 @@ export async function buildAvailability(clinic, from, to, options = {}) {
     });
   }
 
-  const [schedules, closures, appointments] = await Promise.all([
+  const [schedules, closures, appointments, doctorSchedules] = await Promise.all([
     ClinicSchedule.findAll({
       where: { clinicId: clinic.id, isOpen: true },
       order: [["dayOfWeek", "ASC"]],
@@ -196,9 +223,18 @@ export async function buildAvailability(clinic, from, to, options = {}) {
         ...providerScope(options.providerId),
       },
     }),
+    options.providerId
+      ? ProviderSchedule.findAll({
+          where: { providerId: options.providerId },
+          transaction: options.transaction,
+        })
+      : Promise.resolve([]),
   ]);
 
   const scheduleMap = new Map(schedules.map((schedule) => [schedule.dayOfWeek, schedule]));
+  const doctorScheduleMap = doctorSchedules.length
+    ? new Map(doctorSchedules.map((item) => [item.dayOfWeek, item]))
+    : null;
   const closureList = closures.map((closure) => closure.get({ plain: true }));
   const appointmentList = appointments.map((appointment) =>
     appointment.get({ plain: true }),
@@ -211,15 +247,19 @@ export async function buildAvailability(clinic, from, to, options = {}) {
     dateCursor.add(1, "day")
   ) {
     const date = dateCursor.format("YYYY-MM-DD");
-    const schedule = scheduleMap.get(dateCursor.day());
+    const dayOfWeek = dateCursor.day();
+    const schedule = scheduleMap.get(dayOfWeek);
     const dayClosures = closureList.filter((closure) => closure.date === date);
     const fullyClosed = dayClosures.find((closure) => closureBlocksDay(date, closure));
+    const resolved = fullyClosed
+      ? { reason: fullyClosed.reason || "Clinic is closed." }
+      : resolveDayHours(schedule, doctorScheduleMap?.get(dayOfWeek), Boolean(doctorScheduleMap));
 
-    if (!schedule || fullyClosed || !validateTimeRange(schedule.openingTime, schedule.closingTime)) {
+    if (!resolved.hours) {
       days.push({
         date,
         status: "unavailable",
-        reason: fullyClosed?.reason || (schedule ? "Invalid operating schedule." : "Clinic is closed."),
+        reason: resolved.reason,
         slots: [],
         availableCount: 0,
         bookedCount: 0,
@@ -227,6 +267,7 @@ export async function buildAvailability(clinic, from, to, options = {}) {
       });
       continue;
     }
+    const hours = resolved.hours;
 
     const duration = Number(schedule.appointmentDuration || clinic.appointmentDuration || 30);
     if (!Number.isInteger(duration) || duration < 5 || duration > 480) {
@@ -241,8 +282,8 @@ export async function buildAvailability(clinic, from, to, options = {}) {
       });
       continue;
     }
-    const opening = localDateTime(date, schedule.openingTime, clinic.timezone);
-    const closing = localDateTime(date, schedule.closingTime, clinic.timezone);
+    const opening = localDateTime(date, hours.openingTime, clinic.timezone);
+    const closing = localDateTime(date, hours.closingTime, clinic.timezone);
     const blocks = [];
     if (validateTimeRange(schedule.breakStart, schedule.breakEnd)) {
       blocks.push({
@@ -319,8 +360,8 @@ export async function buildAvailability(clinic, from, to, options = {}) {
       bookedCount,
       pendingCount,
       operatingHours: {
-        openingTime: schedule.openingTime,
-        closingTime: schedule.closingTime,
+        openingTime: hours.openingTime,
+        closingTime: hours.closingTime,
         breakStart: schedule.breakStart,
         breakEnd: schedule.breakEnd,
       },
@@ -439,6 +480,135 @@ export async function bookAppointmentSlot(
       },
       { transaction },
     );
+  });
+}
+
+// Validates a list of weekdays (0 = Sunday to 6 = Saturday). readEntry returns null to skip a day.
+function readWeekdayList(days, readEntry) {
+  if (!Array.isArray(days)) throw httpError(400, "days must be a list of weekday entries.");
+  const seen = new Set();
+  return days
+    .map((day) => {
+      const dayOfWeek = Number(day?.dayOfWeek);
+      if (!Number.isInteger(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6 || seen.has(dayOfWeek)) {
+        throw httpError(400, "Each weekday must appear once, using 0 (Sunday) to 6 (Saturday).");
+      }
+      seen.add(dayOfWeek);
+      const entry = readEntry(day);
+      return entry ? { ...entry, dayOfWeek } : null;
+    })
+    .filter(Boolean);
+}
+
+function readClinicWeek(days) {
+  return readWeekdayList(days, (day) => {
+    if (day.isOpen === false) return null;
+    const openingTime = String(day.openingTime || "");
+    const closingTime = String(day.closingTime || "");
+    if (!validateTimeRange(openingTime, closingTime)) {
+      throw httpError(400, "Opening time must be before closing time, in HH:mm format.");
+    }
+    const breakStart = day.breakStart ? String(day.breakStart) : null;
+    const breakEnd = day.breakEnd ? String(day.breakEnd) : null;
+    if ((breakStart || breakEnd) && !validateTimeRange(breakStart, breakEnd)) {
+      throw httpError(400, "Break start must be before break end, in HH:mm format.");
+    }
+    const duration = day.appointmentDuration ? Number(day.appointmentDuration) : null;
+    if (duration !== null && (!Number.isInteger(duration) || duration < 5 || duration > 480)) {
+      throw httpError(400, "Appointment duration must be between 5 and 480 minutes.");
+    }
+    return {
+      isOpen: true,
+      openingTime,
+      closingTime,
+      breakStart,
+      breakEnd,
+      appointmentDuration: duration,
+    };
+  });
+}
+
+function readDoctorWeek(days) {
+  return readWeekdayList(days, (day) => {
+    if (!validateTimeRange(day.startTime, day.endTime)) {
+      throw httpError(400, "Start time must be before end time, in HH:mm format.");
+    }
+    return { startTime: String(day.startTime), endTime: String(day.endTime) };
+  });
+}
+
+// Optional start and end times must be given together. Neither means a full-day entry.
+function readOptionalTimeRange(body) {
+  const startTime = body?.startTime ? String(body.startTime) : null;
+  const endTime = body?.endTime ? String(body.endTime) : null;
+  if (Boolean(startTime) !== Boolean(endTime)) {
+    throw httpError(400, "Provide both a start and an end time, or neither for a full day.");
+  }
+  if (startTime && !validateTimeRange(startTime, endTime)) {
+    throw httpError(400, "End time must be after start time, in HH:mm format.");
+  }
+  return { startTime, endTime };
+}
+
+function readClosureInput(body) {
+  const reason = String(body?.reason || "").trim();
+  if (reason.length > 200) throw httpError(400, "reason must be 200 characters or fewer.");
+  return {
+    date: parseDate(body?.date, "date"),
+    reason,
+    ...readOptionalTimeRange(body),
+  };
+}
+
+function readEventInput(body) {
+  const title = String(body?.title || "").trim();
+  if (!title || title.length > 160) {
+    throw httpError(400, "An event title of 160 characters or fewer is required.");
+  }
+  const notes = String(body?.notes || "").trim();
+  if (notes.length > LIMITS.notes) {
+    throw httpError(400, `notes must be ${LIMITS.notes} characters or fewer.`);
+  }
+  return {
+    title,
+    notes,
+    date: parseDate(body?.date, "date"),
+    ...readOptionalTimeRange(body),
+  };
+}
+
+function parseDateRange(query) {
+  const from = parseDate(query.from, "from");
+  const to = parseDate(query.to, "to");
+  const dayCount = moment(to).diff(moment(from), "days") + 1;
+  if (dayCount <= 0 || dayCount > 62) {
+    throw httpError(400, "The date range must be between 1 and 62 days.");
+  }
+  return { from, to };
+}
+
+async function findRecord(model, id, label) {
+  const numericId = Number(id);
+  const record =
+    Number.isInteger(numericId) && numericId > 0 ? await model.findByPk(numericId) : null;
+  if (!record) throw httpError(404, `${label} not found.`);
+  return record;
+}
+
+// Returns the doctor id for an optional event doctor, which must work at the clinic.
+async function eventProviderId(clinicId, value) {
+  if (!value) return null;
+  const id = Number(value);
+  const provider =
+    Number.isInteger(id) && id > 0 ? await Provider.findOne({ where: { id, clinicId } }) : null;
+  if (!provider) throw httpError(400, "Choose a doctor who works at this clinic.");
+  return provider.id;
+}
+
+async function replaceWeeklyRows(Model, where, rows, extra = {}) {
+  return sequelize.transaction(async (transaction) => {
+    await Model.destroy({ where, transaction });
+    await Model.bulkCreate(rows.map((row) => ({ ...row, ...extra })), { transaction });
   });
 }
 
@@ -662,11 +832,12 @@ export function registerClinicAvailabilityRoutes(
     }),
   );
 
-  // Only the assigned doctor can approve or decline, and only while the request is pending.
+  // Doctors can approve or decline only their own appointments. Staff can decide any request.
+  // Both can act only while the request is pending.
   app.patch(
     "/api/appointments/:appointmentId/decision",
     requireAuth,
-    requireRole("doctor"),
+    requireRole("doctor", "staff"),
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const decision = req.body?.decision;
@@ -684,7 +855,8 @@ export function registerClinicAvailabilityRoutes(
           lock: transaction.LOCK.UPDATE,
         });
         if (!current) throw httpError(404, "Appointment not found.");
-        if (!req.user.providerId || current.providerId !== req.user.providerId) {
+        const isAssignedDoctor = req.user.providerId && current.providerId === req.user.providerId;
+        if (req.user.role === "doctor" && !isAssignedDoctor) {
           throw httpError(403, "This appointment is assigned to a different doctor.");
         }
         if (!PENDING_STATUSES.includes(current.status)) {
@@ -705,6 +877,172 @@ export function registerClinicAvailabilityRoutes(
         message: decision === "confirm" ? "Appointment confirmed." : "Appointment declined.",
         appointment,
       });
+    }),
+  );
+
+  // Weekly operating hours for a clinic. Admin and staff can edit; doctors cannot.
+  app.put(
+    "/api/clinics/:clinicId/schedules",
+    requireAuth,
+    requireRole("admin", "staff"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const rows = readClinicWeek(req.body?.days);
+      await replaceWeeklyRows(ClinicSchedule, { clinicId: clinic.id }, rows, { clinicId: clinic.id });
+      const schedules = await ClinicSchedule.findAll({
+        where: { clinicId: clinic.id },
+        order: [["dayOfWeek", "ASC"]],
+      });
+      res.json({ schedules });
+    }),
+  );
+
+  // Working hours for one doctor. A doctor's Provider row belongs to one clinic.
+  app.get(
+    "/api/providers/:providerId/schedule",
+    requireAuth,
+    requireRole(...STAFF_ROLES),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const provider = await findRecord(Provider, req.params.providerId, "Doctor");
+      const days = await ProviderSchedule.findAll({
+        where: { providerId: provider.id },
+        order: [["dayOfWeek", "ASC"]],
+      });
+      res.json({ provider: { id: provider.id, name: provider.name, clinicId: provider.clinicId }, days });
+    }),
+  );
+
+  // Doctors can edit only their own hours. Admin and staff can edit any doctor's hours.
+  app.put(
+    "/api/providers/:providerId/schedule",
+    requireAuth,
+    requireRole(...STAFF_ROLES),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const provider = await findRecord(Provider, req.params.providerId, "Doctor");
+      if (req.user.role === "doctor" && req.user.providerId !== provider.id) {
+        throw httpError(403, "Doctors can only edit their own schedule.");
+      }
+      const rows = readDoctorWeek(req.body?.days);
+      await replaceWeeklyRows(ProviderSchedule, { providerId: provider.id }, rows, {
+        providerId: provider.id,
+      });
+      const days = await ProviderSchedule.findAll({
+        where: { providerId: provider.id },
+        order: [["dayOfWeek", "ASC"]],
+      });
+      res.json({ days });
+    }),
+  );
+
+  // Calendar view: closures (which block bookings) and events (informational) for a date range.
+  app.get(
+    "/api/clinics/:clinicId/calendar",
+    requireAuth,
+    requireRole(...STAFF_ROLES),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const { from, to } = parseDateRange(req.query);
+      const dateRange = { [Op.between]: [from, to] };
+      const [closures, events] = await Promise.all([
+        ClinicClosure.findAll({
+          where: { clinicId: clinic.id, date: dateRange },
+          order: [["date", "ASC"]],
+        }),
+        CalendarEvent.findAll({
+          where: { clinicId: clinic.id, date: dateRange },
+          include: [{ model: Provider, as: "provider", attributes: ["id", "name"] }],
+          order: [["date", "ASC"]],
+        }),
+      ]);
+      res.json({ closures, events });
+    }),
+  );
+
+  // Admin-only create, update, and delete for closures and events.
+  app.post(
+    "/api/clinics/:clinicId/closures",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const closure = await ClinicClosure.create({ ...readClosureInput(req.body), clinicId: clinic.id });
+      res.status(201).json(closure);
+    }),
+  );
+
+  app.put(
+    "/api/closures/:closureId",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const closure = await findRecord(ClinicClosure, req.params.closureId, "Closure");
+      await closure.update(readClosureInput(req.body));
+      res.json(closure);
+    }),
+  );
+
+  app.delete(
+    "/api/closures/:closureId",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const closure = await findRecord(ClinicClosure, req.params.closureId, "Closure");
+      await closure.destroy();
+      res.json({ message: "Closure removed." });
+    }),
+  );
+
+  app.post(
+    "/api/clinics/:clinicId/events",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const clinic = await findActiveClinic(req.params.clinicId);
+      if (!clinic) throw httpError(404, "Clinic not found.");
+      const event = await CalendarEvent.create({
+        ...readEventInput(req.body),
+        clinicId: clinic.id,
+        providerId: await eventProviderId(clinic.id, req.body?.providerId),
+      });
+      res.status(201).json(event);
+    }),
+  );
+
+  app.put(
+    "/api/events/:eventId",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const event = await findRecord(CalendarEvent, req.params.eventId, "Event");
+      await event.update({
+        ...readEventInput(req.body),
+        providerId: await eventProviderId(event.clinicId, req.body?.providerId),
+      });
+      res.json(event);
+    }),
+  );
+
+  app.delete(
+    "/api/events/:eventId",
+    requireAuth,
+    requireRole("admin"),
+    asyncRoute(async (req, res) => {
+      if (!requireDatabase(res)) return;
+      const event = await findRecord(CalendarEvent, req.params.eventId, "Event");
+      await event.destroy();
+      res.json({ message: "Event removed." });
     }),
   );
 
