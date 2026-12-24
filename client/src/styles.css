@@ -626,6 +626,9 @@
     .users-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); }
     .users-table select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); }
     .users-table td .text-button + .text-button { margin-left: 10px; }
+    .doctor-link-status { display: inline-flex; padding: 3px 8px; border-radius: 999px; font-size: 9px; font-weight: 750; }
+    .doctor-link-status.linked { color: #168765; background: rgba(46,189,139,.12); }
+    .doctor-link-status.unlinked { color: #af6e21; background: rgba(240,162,80,.15); }
 
     @media (max-width: 900px) {
       .sidebar-close { display: grid; position: absolute; top: 26px; right: 15px; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }

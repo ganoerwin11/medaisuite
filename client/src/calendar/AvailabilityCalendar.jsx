@@ -767,7 +767,9 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
   useEffect(() => {
     if (!clinicId) return undefined;
     let active = true;
-    fetchProviders(apiFetch, clinicId)
+    // Only doctors with an active user account are offered here, since these are the
+    // doctors who can actually log in to own a schedule or be booked.
+    fetchProviders(apiFetch, clinicId, { bookableOnly: true })
       .then((items) => {
         if (!active) return;
         setProviders(items);

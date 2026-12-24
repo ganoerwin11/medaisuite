@@ -10,8 +10,11 @@ export async function fetchClinics(apiFetch) {
   return responseJson(await apiFetch("/api/clinics"));
 }
 
-export async function fetchProviders(apiFetch, clinicId) {
-  const query = clinicId ? `?${new URLSearchParams({ clinicId })}` : "";
+export async function fetchProviders(apiFetch, clinicId, { bookableOnly = false } = {}) {
+  const params = {};
+  if (clinicId) params.clinicId = clinicId;
+  if (bookableOnly) params.bookableOnly = "1";
+  const query = Object.keys(params).length ? `?${new URLSearchParams(params)}` : "";
   return responseJson(await apiFetch(`/api/providers${query}`));
 }
 

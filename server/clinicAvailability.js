@@ -770,12 +770,23 @@ export function registerClinicAvailabilityRoutes(
     }),
   );
 
+  // Lists providers for a clinic. By default returns every provider profile (used when
+  // admins link a doctor account to one). With bookableOnly=1, restricts the list to
+  // providers that actually have an active doctor user account, so pages such as the
+  // calendar only offer doctors who can really be booked or who can own a schedule.
   app.get(
     "/api/providers",
     requireAuth,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const where = req.query.clinicId ? { clinicId: req.query.clinicId } : {};
+      if (req.query.bookableOnly) {
+        const doctorUsers = await User.findAll({
+          where: { role: "doctor", active: true, providerId: { [Op.ne]: null } },
+          attributes: ["providerId"],
+        });
+        where.id = doctorUsers.map((doctorUser) => doctorUser.providerId);
+      }
       const providers = await Provider.findAll({
         where,
         include: [{ model: Clinic, attributes: ["id", "name"] }],

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "./AuthContext.jsx";
 import { fetchClinics, fetchProviders } from "../calendar/availabilityApi.js";
 
@@ -15,6 +15,16 @@ export function UserManagement({ onToast }) {
   const [clinics, setClinics] = useState([]);
   const [doctorForm, setDoctorForm] = useState({ name: "", specialty: "", clinicId: "" });
   const [creatingDoctor, setCreatingDoctor] = useState(false);
+
+  // Maps providerId -> the doctor user already linked to it, so selects can warn
+  // before an admin accidentally links the same doctor record to a second account.
+  const linkedProviderByUser = useMemo(() => {
+    const map = new Map();
+    users.forEach((row) => {
+      if (row.role === "doctor" && row.providerId != null) map.set(row.providerId, row);
+    });
+    return map;
+  }, [users]);
 
   async function loadProviders() {
     try {
@@ -190,11 +200,16 @@ export function UserManagement({ onToast }) {
                         onChange={(event) => updateUser(row.id, { providerId: Number(event.target.value) })}
                       >
                         {row.providerId == null && <option value="">Not linked</option>}
-                        {providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.name}
-                          </option>
-                        ))}
+                        {providers.map((provider) => {
+                          const linkedTo = linkedProviderByUser.get(provider.id);
+                          const linkedElsewhere = linkedTo && linkedTo.id !== row.id;
+                          return (
+                            <option key={provider.id} value={provider.id}>
+                              {provider.name}
+                              {linkedElsewhere ? ` (linked to ${linkedTo.fullName})` : ""}
+                            </option>
+                          );
+                        })}
                       </select>
                     )}
 
@@ -224,6 +239,56 @@ export function UserManagement({ onToast }) {
             </tbody>
           </table>
         )}
+      </section>
+
+      <section className="module-panel glass">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Doctors</h2>
+            <p className="panel-subtitle">
+              Doctor records and whether they're linked to a sign-in account. A doctor needs a linked
+              account before they can approve appointments or be booked.
+            </p>
+          </div>
+        </div>
+        <table className="users-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Specialty</th>
+              <th>Clinic</th>
+              <th>Linked account</th>
+            </tr>
+          </thead>
+          <tbody>
+            {providers.map((provider) => {
+              const linkedUser = users.find(
+                (row) => row.role === "doctor" && row.providerId === provider.id,
+              );
+              return (
+                <tr key={provider.id}>
+                  <td>{provider.name}</td>
+                  <td>{provider.specialty || "—"}</td>
+                  <td>{provider.Clinic?.name || "—"}</td>
+                  <td>
+                    {linkedUser ? (
+                      <span className="doctor-link-status linked">
+                        {linkedUser.fullName} ({linkedUser.email})
+                      </span>
+                    ) : (
+                      <span className="doctor-link-status unlinked">Not linked</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {!providers.length && (
+              <tr>
+                <td colSpan={4}>No doctor records yet. Add one below.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </section>
 
       <section className="module-panel glass">
@@ -284,11 +349,15 @@ export function UserManagement({ onToast }) {
                 required
               >
                 <option value="">Choose a doctor</option>
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.name}
-                  </option>
-                ))}
+                {providers.map((provider) => {
+                  const linkedTo = linkedProviderByUser.get(provider.id);
+                  return (
+                    <option key={provider.id} value={provider.id}>
+                      {provider.name}
+                      {linkedTo ? ` (linked to ${linkedTo.fullName})` : ""}
+                    </option>
+                  );
+                })}
               </select>
             </label>
           )}
