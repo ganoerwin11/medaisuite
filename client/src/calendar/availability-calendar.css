@@ -2,8 +2,8 @@
   display: grid;
   gap: 20px;
   width: 100%;
-  padding: 28px clamp(18px, 3vw, 42px) 40px;
-  margin: 0 auto;
+  min-width: 0;
+  padding: 28px var(--page-gutter, clamp(15px, 2.2vw, 38px)) 40px;
 }
 
 .availability-page-heading,
@@ -333,7 +333,7 @@ body.dark-mode .calendar-booking-form textarea { border-color: rgba(209,219,242,
 }
 
 @media (max-width: 700px) {
-  .availability-module { padding: 18px 12px 30px; gap: 12px; }
+  .availability-module { padding-top: 18px; padding-bottom: 30px; gap: 12px; }
   .availability-page-heading { align-items: flex-start; }
   .availability-page-heading p:not(.calendar-eyebrow) { max-width: 230px; line-height: 1.5; }
   .calendar-refresh-button { padding: 0 10px; }
