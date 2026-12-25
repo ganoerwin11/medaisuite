@@ -661,7 +661,6 @@
       display: grid;
       gap: 16px;
       min-width: 0;
-      padding-bottom: 24px;
     }
     .assistant-page-header,
     .assistant-page-heading,

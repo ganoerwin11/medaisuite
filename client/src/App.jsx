@@ -809,7 +809,9 @@ function Dashboard() {
             onToast={setToast}
           />
         ) : view === "assistants" ? (
-          <VoiceWidgetManager onToast={setToast} />
+          <div className="content">
+            <VoiceWidgetManager onToast={setToast} />
+          </div>
         ) : view === "calendar" ? (
           <AvailabilityCalendar onToast={setToast} />
         ) : (
