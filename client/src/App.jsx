@@ -7,7 +7,7 @@ import {
   Check,
   ChevronDown,
   Download,
-  Headphones,
+  Bot,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -34,18 +34,17 @@ import { UserManagement } from "./auth/UserManagement.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
 import { ClientPortal } from "./calendar/ClientPortal.jsx";
-import { Bot } from "lucide-react";
 
 const navigation = [
   {
-    label: "AI Assistants",
-    icon: Bot,
-    view: "assistants",
+    label: "Dashboard",
+    icon: LayoutDashboard,
+    view: "overview",
   },
   {
-    label: "AI Receptionist",
-    icon: Headphones,
-    view: "receptionist",
+    label: "AI Workspace",
+    icon: Bot,
+    view: "ai-workspace",
     badge: "AI",
   },
   {
@@ -272,8 +271,8 @@ function App() {
 
 function Dashboard() {
   const { user, logout, apiFetch } = useAuth();
-  const [view, setView] = useState("receptionist");
-  const [activeNav, setActiveNav] = useState("AI Receptionist");
+  const [view, setView] = useState("overview");
+  const [activeNav, setActiveNav] = useState("Dashboard");
   const [darkMode, setDarkMode] = useState(false);
   const [search, setSearch] = useState("");
   const [period, setPeriod] = useState("Month");
@@ -403,8 +402,8 @@ function Dashboard() {
   }, [darkMode]);
 
   useEffect(() => {
-    document.title = `${view === "receptionist" ? "AI Receptionist" : activeNav} · MedAI Suite`;
-  }, [view, activeNav]);
+    document.title = `${activeNav} · MedAI Suite`;
+  }, [activeNav]);
 
   useEffect(() => {
     localStorage.setItem(
@@ -702,6 +701,35 @@ function Dashboard() {
     setToast("Your orders CSV has been exported.");
   }
 
+  const receptionistPage = (
+    <Receptionist
+      providerAdapter={telephonyAdapter}
+      provider={provider}
+      settings={settings}
+      twilioConfigured={twilioStatus.configured}
+      callFilter={callFilter}
+      calls={filteredCalls}
+      selectedCall={selectedCall}
+      onProviderChange={handleProviderChange}
+      onSpeechProviderChange={(value) =>
+        saveSettings({ speechProvider: value })
+      }
+      onSettingChange={updateSettingDraft}
+      onSettingSave={saveSettings}
+      onClinicChange={updateClinic}
+      onClinicAdd={addClinic}
+      onClinicRemove={removeClinic}
+      onClinicsSave={saveClinics}
+      onEnabledChange={(event) =>
+        saveSettings({ enabled: event.target.checked })
+      }
+      onCallFilter={setCallFilter}
+      onSelectCall={setSelectedCallId}
+      onTest={handleTestReceptionist}
+      onToast={setToast}
+    />
+  );
+
   return (
     <div className="app">
       <Sidebar
@@ -732,18 +760,10 @@ function Dashboard() {
               <Menu />
             </button>
             <div>
-              <div className="page-heading">
-                {view === "receptionist" && activeNav !== "Settings"
-                  ? "AI Receptionist"
-                  : activeNav}
-              </div>
+              <div className="page-heading">{activeNav}</div>
               <div className="breadcrumb">
                 Workspace <span>/</span>{" "}
-                <span>
-                  {view === "receptionist" && activeNav !== "Settings"
-                    ? "AI Receptionist"
-                    : activeNav}
-                </span>
+                <span>{activeNav}</span>
               </div>
             </div>
           </div>
@@ -808,39 +828,15 @@ function Dashboard() {
             onSave={() => saveQuestionSetup(customQuestions)}
             onToast={setToast}
           />
-        ) : view === "assistants" ? (
-          <div className="content">
+        ) : view === "ai-workspace" ? (
+          <div className="content ai-workspace-content">
+            {receptionistPage}
             <VoiceWidgetManager onToast={setToast} />
           </div>
         ) : view === "calendar" ? (
           <AvailabilityCalendar onToast={setToast} />
         ) : (
-          <Receptionist
-            providerAdapter={telephonyAdapter}
-            provider={provider}
-            settings={settings}
-            twilioConfigured={twilioStatus.configured}
-            callFilter={callFilter}
-            calls={filteredCalls}
-            selectedCall={selectedCall}
-            onProviderChange={handleProviderChange}
-            onSpeechProviderChange={(value) =>
-              saveSettings({ speechProvider: value })
-            }
-            onSettingChange={updateSettingDraft}
-            onSettingSave={saveSettings}
-            onClinicChange={updateClinic}
-            onClinicAdd={addClinic}
-            onClinicRemove={removeClinic}
-            onClinicsSave={saveClinics}
-            onEnabledChange={(event) =>
-              saveSettings({ enabled: event.target.checked })
-            }
-            onCallFilter={setCallFilter}
-            onSelectCall={setSelectedCallId}
-            onTest={handleTestReceptionist}
-            onToast={setToast}
-          />
+          <div className="content">{receptionistPage}</div>
         )}
       </main>
       {toast && (
@@ -1451,7 +1447,7 @@ function Receptionist({
         ? "Enabled · Twilio not configured"
         : "Enabled · select a telephony provider";
   return (
-    <div className="content" data-provider-adapter={providerAdapter.provider}>
+    <div data-provider-adapter={providerAdapter.provider}>
       <section className="module-intro">
         <div>
           <h1>AI Voice Receptionist</h1>
