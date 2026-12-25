@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  ArrowDownRight,
   ArrowRight,
   CalendarDays,
   Check,
@@ -13,17 +12,14 @@ import {
   Menu,
   MessageSquareText,
   Moon,
-  MoreHorizontal,
-  Package,
+  ShoppingBag,
   Phone,
   Search,
   Settings,
   ShieldCheck,
-  ShoppingBag,
   Sparkles,
   Stethoscope,
   Sun,
-  UserRound,
   UsersRound,
   X,
 } from "lucide-react";
@@ -59,123 +55,6 @@ const navigation = [
   },
 ];
 
-const fallbackCalls = [
-  {
-    id: "call-1001",
-    caller: "Caller ··· 0001",
-    clinic: "Sample Clinic",
-    reason: "Appointment update",
-    outcome: "Completed",
-    kind: "handled",
-    duration: "03:42",
-    title: "Conversation transcript · Call 1001",
-    lines: [
-      [
-        "AI receptionist",
-        "Thanks for calling Sample Clinic. How can I help today?",
-      ],
-      ["Caller", "I need to update my upcoming appointment."],
-      [
-        "AI receptionist",
-        "I can help with that. A team member will confirm an available time with you.",
-      ],
-    ],
-    summary:
-      "Caller requested an appointment update. The request was captured for staff follow-up. No recording is stored. Identity and appointment details require verification in the connected clinic system.",
-  },
-  {
-    id: "call-1002",
-    caller: "Caller ··· 0002",
-    clinic: "Satellite Clinic",
-    reason: "General wellness question",
-    outcome: "Escalated",
-    kind: "escalated",
-    duration: "01:18",
-    title: "Conversation transcript · Call 1002",
-    lines: [
-      [
-        "AI receptionist",
-        "Thank you for calling Satellite Clinic. How can I help?",
-      ],
-      ["Caller", "I have a question about an upcoming visit."],
-      [
-        "AI receptionist",
-        "I can connect you with clinic staff to help with that. If you are having a medical emergency, please contact local emergency services immediately.",
-      ],
-    ],
-    summary:
-      "Caller asked a general question and was routed to staff for follow-up. This summary is not a diagnosis or medical advice.",
-  },
-  {
-    id: "call-1003",
-    caller: "Caller ··· 0003",
-    clinic: "Sample Clinic",
-    reason: "Availability check",
-    outcome: "Transferred",
-    kind: "handled",
-    duration: "04:06",
-    title: "Conversation transcript · Call 1003",
-    lines: [
-      ["AI receptionist", "How can I help you today?"],
-      ["Caller", "Can I check whether Dr. Example has appointments this week?"],
-      [
-        "AI receptionist",
-        "I'll connect you with the scheduling team to check the latest availability.",
-      ],
-    ],
-    summary:
-      "Caller asked about provider availability. The request was transferred to staff; appointment calendars are not connected in this demo.",
-  },
-  {
-    id: "call-1004",
-    caller: "Caller ··· 0004",
-    clinic: "Satellite Clinic",
-    reason: "General inquiry",
-    outcome: "Missed",
-    kind: "missed",
-    duration: "—",
-    title: "Call summary · Call 1004",
-    lines: [["System", "Missed incoming call. No transcript is available."]],
-    summary:
-      "No conversation was captured. Return calls should follow the clinic's identity verification and callback procedures.",
-  },
-];
-
-const fallbackOrders = [
-  {
-    id: "#ORD-1001",
-    initials: "SA",
-    name: "Sample Customer A",
-    date: "May 30, 2025",
-    amount: "$248.00",
-    status: "Paid",
-  },
-  {
-    id: "#ORD-1002",
-    initials: "SB",
-    name: "Sample Customer B",
-    date: "May 30, 2025",
-    amount: "$129.50",
-    status: "Pending",
-  },
-  {
-    id: "#ORD-1003",
-    initials: "SC",
-    name: "Sample Customer C",
-    date: "May 29, 2025",
-    amount: "$485.00",
-    status: "Paid",
-  },
-  {
-    id: "#ORD-1004",
-    initials: "SD",
-    name: "Sample Customer D",
-    date: "May 29, 2025",
-    amount: "$76.25",
-    status: "Refunded",
-  },
-];
-
 const capabilities = [
   {
     icon: Phone,
@@ -208,13 +87,6 @@ const capabilities = [
     detail: "Recording controls and retention policy configuration",
   },
 ];
-
-const chartPaths = {
-  Week: "M45 124 C82 115 99 129 130 106 S177 117 210 88 S258 105 294 76 S341 93 378 67 S423 82 460 53 S506 76 543 42 S603 54 647 27",
-  Month:
-    "M45 138 C75 129 83 117 108 121 S144 105 165 111 S200 91 225 101 S261 79 283 91 S319 69 341 78 S377 84 400 69 S437 53 458 64 S494 49 516 54 S552 34 574 46 S615 23 647 30",
-  Year: "M45 145 C77 138 88 126 116 132 S157 111 188 119 S226 95 256 106 S297 89 326 94 S365 69 396 81 S436 55 467 65 S508 45 536 56 S578 32 603 40 S629 25 647 20",
-};
 
 const defaultReceptionistQuestions = [
   {
@@ -296,8 +168,9 @@ function Dashboard() {
       return defaultReceptionistQuestions;
     }
   });
-  const [orders, setOrders] = useState(fallbackOrders);
-  const [calls, setCalls] = useState(fallbackCalls);
+  const [orders, setOrders] = useState([]);
+  const [calls, setCalls] = useState([]);
+  const [dashboardDataError, setDashboardDataError] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
 
@@ -311,21 +184,27 @@ function Dashboard() {
             apiFetch("/api/voice/twilio/status"),
           ]);
 
+        const failures = [];
         if (ordersResponse.ok) {
           const nextOrders = await ordersResponse.json();
-          if (nextOrders?.length) setOrders(nextOrders);
+          if (Array.isArray(nextOrders)) setOrders(nextOrders);
+          else failures.push("orders");
+        } else {
+          failures.push("orders");
         }
 
         if (callsResponse.ok) {
           const nextCalls = await callsResponse.json();
-          if (nextCalls?.length) {
+          if (Array.isArray(nextCalls)) {
             setCalls(nextCalls);
             setSelectedCallId((currentId) =>
               currentId && nextCalls.some((call) => call.id === currentId)
                 ? currentId
-                : nextCalls[0].id,
+                : nextCalls[0]?.id ?? "",
             );
-          }
+          } else failures.push("calls");
+        } else {
+          failures.push("calls");
         }
 
         if (twilioStatusResponse.ok) {
@@ -337,8 +216,16 @@ function Dashboard() {
             );
           }
         }
+        setDashboardDataError(
+          failures.length
+            ? `Could not load ${failures.join(" and ")} from the database.`
+            : "",
+        );
       } catch (error) {
-        console.warn("Falling back to demo dashboard data:", error);
+        console.error("Could not load dashboard data.", error);
+        setDashboardDataError(
+          "Dashboard data could not be loaded. Please try again.",
+        );
       }
     }
 
@@ -347,9 +234,10 @@ function Dashboard() {
       try {
         const response = await apiFetch("/api/calls");
         if (!response.ok) return;
-        setCalls(await response.json());
-      } catch {
-        // The next refresh retries without interrupting the dashboard.
+        const nextCalls = await response.json();
+        if (Array.isArray(nextCalls)) setCalls(nextCalls);
+      } catch (error) {
+        console.warn("Could not refresh calls for the dashboard.", error);
       }
     }, 15000);
     return () => window.clearInterval(refreshCalls);
@@ -814,6 +702,8 @@ function Dashboard() {
             period={period}
             onPeriodChange={setPeriod}
             orders={filteredOrders}
+            calls={calls}
+            dataError={dashboardDataError}
             onExport={exportOrders}
             onToast={setToast}
           />
@@ -944,62 +834,180 @@ function NavItem({ item, active, onClick }) {
   );
 }
 
-function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
-  const labels =
+const currencyFormatter = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2,
+});
+
+function parseOrderAmount(amount) {
+  const parsedAmount = Number.parseFloat(String(amount ?? "").replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(parsedAmount) ? parsedAmount : 0;
+}
+
+function formatCompactCurrency(amount) {
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency: "USD",
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(amount);
+}
+
+function getRevenueChartData(orders, period) {
+  const now = new Date();
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  let start;
+  let bucketCount;
+
+  if (period === "Week") {
+    start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    bucketCount = 7;
+  } else if (period === "Year") {
+    start = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+    bucketCount = 12;
+  } else {
+    start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    bucketCount = 5;
+  }
+
+  const values = Array(bucketCount).fill(0);
+  for (const order of orders) {
+    if (String(order.status).toLowerCase() !== "paid") continue;
+    const date = new Date(order.date || order.createdAt);
+    if (!Number.isFinite(date.getTime()) || date < start || date > end) continue;
+
+    const bucketIndex =
+      period === "Week"
+        ? Math.floor((new Date(date.getFullYear(), date.getMonth(), date.getDate()) - start) / 86400000)
+        : period === "Year"
+          ? (date.getFullYear() - start.getFullYear()) * 12 + date.getMonth() - start.getMonth()
+          : Math.min(bucketCount - 1, Math.floor((date - start) / (6 * 86400000)));
+    if (bucketIndex >= 0 && bucketIndex < bucketCount) {
+      values[bucketIndex] += parseOrderAmount(order.amount);
+    }
+  }
+
+  const labels = values.map((_, index) => {
+    const date = new Date(start);
+    if (period === "Week") {
+      date.setDate(start.getDate() + index);
+      return date.toLocaleDateString(undefined, { weekday: "short" });
+    }
+    if (period === "Year") {
+      date.setMonth(start.getMonth() + index);
+      return date.toLocaleDateString(undefined, { month: "short" });
+    }
+    date.setDate(start.getDate() + index * 6);
+    return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  });
+
+  const maxValue = Math.max(...values);
+  const scaleMax = maxValue || 1;
+  const points = values.map((value, index) => ({
+    x: 42 + (608 * index) / Math.max(1, bucketCount - 1),
+    y: 154 - (value / scaleMax) * 130,
+  }));
+  const linePath = points
+    .map((point, index) => `${index === 0 ? "M" : "L"}${point.x} ${point.y}`)
+    .join(" ");
+  const areaPath = `${linePath} L${points[points.length - 1].x} 154 L42 154 Z`;
+  const revenue = values.reduce((total, value) => total + value, 0);
+
+  return { labels, points, linePath, areaPath, revenue, maxValue };
+}
+
+function formatActivityDate(value) {
+  if (!value) return "Saved record";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? date.toLocaleString()
+    : "Saved record";
+}
+
+function Overview({ period, onPeriodChange, orders, calls, dataError, onExport, onToast }) {
+  const paidOrders = orders.filter(
+    (order) => String(order.status).toLowerCase() === "paid",
+  );
+  const totalRevenue = paidOrders.reduce(
+    (total, order) => total + parseOrderAmount(order.amount),
+    0,
+  );
+  const handledCalls = calls.filter((call) => call.kind === "handled").length;
+  const escalatedCalls = calls.filter((call) => call.kind === "escalated").length;
+  const missedCalls = calls.filter((call) => call.kind === "missed").length;
+  const otherCalls = Math.max(
+    0,
+    calls.length - handledCalls - escalatedCalls - missedCalls,
+  );
+  const callOutcomes = [
+    { name: "Handled", count: handledCalls, color: "purple" },
+    { name: "Escalated", count: escalatedCalls, color: "blue" },
+    { name: "Missed", count: missedCalls, color: "green" },
+    { name: "Other", count: otherCalls, color: "orange" },
+  ];
+  const circumference = 2 * Math.PI * 50;
+  let consumedCircumference = 0;
+  const chartData = getRevenueChartData(orders, period);
+  const rangeLabel =
     period === "Week"
-      ? ["Mon", "Tue", "Wed", "Thu", "Fri"]
+      ? "Last 7 days"
       : period === "Year"
-        ? ["Jan", "Apr", "Jul", "Oct", "Dec"]
-        : ["May 01", "May 07", "May 14", "May 21", "May 30"];
+        ? "Last 12 months"
+        : "Last 30 days";
+  const gridLines = [24, 67, 110, 153];
+  const chartScaleMax = chartData.maxValue || 0;
+
   return (
     <div className="content" id="dashboardView">
       <section className="welcome-row">
         <div>
           <h1>
-            Good morning, team <Sparkles className="greeting-sparkle" />
+            Dashboard <Sparkles className="greeting-sparkle" />
           </h1>
           <p className="welcome-copy">
-            Here's what's happening with your store today.
+            A live overview of orders and calls saved in your workspace.
           </p>
         </div>
-        <button
-          className="date-control"
-          onClick={() => onToast("Showing data for the last 30 days.")}
-        >
+        <div className="date-control" aria-label={`Chart range: ${rangeLabel}`}>
           <CalendarDays />
-          Last 30 days
+          {rangeLabel}
           <ChevronDown />
-        </button>
+        </div>
       </section>
-      <section className="metric-grid" aria-label="Key metrics">
+      {dataError && (
+        <p className="dashboard-data-error" role="alert">
+          {dataError}
+        </p>
+      )}
+      <section className="metric-grid" aria-label="Database metrics">
         <Metric
-          label="Total revenue"
-          value="$48,294"
-          trend="↑ 12.8%"
+          label="Paid revenue"
+          value={currencyFormatter.format(totalRevenue)}
+          note={`${paidOrders.length} paid orders`}
           icon={Activity}
           tone="purple"
         />
         <Metric
           label="Total orders"
-          value="1,842"
-          trend="↑ 8.2%"
+          value={orders.length.toLocaleString()}
+          note="Saved orders"
           icon={ShoppingBag}
           tone="blue"
         />
         <Metric
-          label="New customers"
-          value="684"
-          trend="↑ 16.4%"
-          icon={UsersRound}
+          label="Calls received"
+          value={calls.length.toLocaleString()}
+          note="Saved call records"
+          icon={Phone}
           tone="green"
         />
         <Metric
-          label="Conversion rate"
-          value="3.24%"
-          trend="↓ 0.6%"
-          icon={ArrowDownRight}
+          label="Calls handled"
+          value={handledCalls.toLocaleString()}
+          note={calls.length ? `${Math.round((handledCalls / calls.length) * 100)}% of calls` : "No call records"}
+          icon={Check}
           tone="orange"
-          down
         />
       </section>
       <section className="chart-grid" id="analytics">
@@ -1008,7 +1016,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
             <div>
               <h2 className="panel-title">Revenue overview</h2>
               <p className="panel-subtitle">
-                Track your store's performance over time
+                Paid orders recorded during this period
               </p>
             </div>
             <div
@@ -1028,13 +1036,13 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
             </div>
           </div>
           <div className="revenue-summary">
-            <strong>$48,294.00</strong>
-            <span>↗ 12.8%</span>
+            <strong>{currencyFormatter.format(chartData.revenue)}</strong>
+            <span>{rangeLabel}</span>
           </div>
           <div
             className="chart-wrap"
             role="img"
-            aria-label={`Revenue chart for this ${period.toLowerCase()}, trending upward`}
+            aria-label={`Paid revenue for ${rangeLabel.toLowerCase()}: ${currencyFormatter.format(chartData.revenue)}`}
           >
             <svg viewBox="0 0 660 200" preserveAspectRatio="none">
               <defs>
@@ -1043,7 +1051,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
                   <stop offset="100%" stopColor="#8175f3" stopOpacity="0" />
                 </linearGradient>
               </defs>
-              {[24, 67, 110, 153].map((y) => (
+              {gridLines.map((y) => (
                 <line
                   key={y}
                   className="chart-grid-line"
@@ -1053,43 +1061,40 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
                   y2={y}
                 />
               ))}
-              <text className="chart-label" x="0" y="27">
-                $15k
-              </text>
-              <text className="chart-label" x="0" y="70">
-                $10k
-              </text>
-              <text className="chart-label" x="8" y="113">
-                $5k
-              </text>
-              <text className="chart-label" x="15" y="156">
-                $0
-              </text>
+              {gridLines.map((y) => (
+                <text key={`label-${y}`} className="chart-label" x="0" y={y + 3}>
+                  {formatCompactCurrency(
+                    (chartScaleMax * (153 - y)) / 130,
+                  )}
+                </text>
+              ))}
+              <path d={chartData.areaPath} fill="url(#areaFill)" />
               <path
-                d={`${chartPaths[period]} L647 154 L45 154 Z`}
-                fill="url(#areaFill)"
-              />
-              <path
-                d={chartPaths[period]}
+                d={chartData.linePath}
                 fill="none"
                 stroke="#7668ed"
                 strokeWidth="2.5"
                 strokeLinecap="round"
+                strokeLinejoin="round"
               />
-              <circle
-                cx="647"
-                cy={period === "Year" ? "20" : "30"}
-                r="4.3"
-                fill="#7668ed"
-                stroke="white"
-                strokeWidth="2"
-              />
-              {labels.map((label, index) => (
+              {chartData.points.map((point, index) => (
+                <circle
+                  key={`point-${index}`}
+                  cx={point.x}
+                  cy={point.y}
+                  r="3"
+                  fill="#7668ed"
+                  stroke="white"
+                  strokeWidth="2"
+                />
+              ))}
+              {chartData.labels.map((label, index) => (
                 <text
-                  key={label}
+                  key={`${label}-${index}`}
                   className="chart-label"
-                  x={[42, 180, 325, 470, 610][index]}
+                  x={chartData.points[index].x}
                   y="179"
+                  textAnchor="middle"
                 >
                   {label}
                 </text>
@@ -1100,42 +1105,52 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
         <article className="panel glass">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">Traffic sources</h2>
-              <p className="panel-subtitle">Where your visitors come from</p>
+              <h2 className="panel-title">Call outcomes</h2>
+              <p className="panel-subtitle">Breakdown of saved call records</p>
             </div>
-            <button
-              className="icon-button small-icon"
-              aria-label="More traffic options"
-              onClick={() =>
-                onToast(
-                  "Traffic source options are not available in this demo.",
-                )
-              }
-            >
-              <MoreHorizontal />
-            </button>
           </div>
           <div className="traffic-content">
             <div
               className="donut"
               role="img"
-              aria-label="Traffic sources: Direct 62%, Social 24%, Referral 14%"
+              aria-label={`${calls.length} saved calls by outcome`}
             >
               <svg viewBox="0 0 120 120" aria-hidden="true">
                 <circle className="track" cx="60" cy="60" r="50" />
-                <circle className="segment-a" cx="60" cy="60" r="50" />
-                <circle className="segment-b" cx="60" cy="60" r="50" />
-                <circle className="segment-c" cx="60" cy="60" r="50" />
+                {callOutcomes.map((outcome, index) => {
+                  const segmentLength =
+                    calls.length > 0
+                      ? (outcome.count / calls.length) * circumference
+                      : 0;
+                  const segment = (
+                    <circle
+                      key={outcome.name}
+                      className={`segment-${String.fromCharCode(97 + index)}`}
+                      cx="60"
+                      cy="60"
+                      r="50"
+                      strokeDasharray={`${segmentLength} ${circumference}`}
+                      strokeDashoffset={-consumedCircumference}
+                    />
+                  );
+                  consumedCircumference += segmentLength;
+                  return segment;
+                })}
               </svg>
               <div className="donut-center">
-                <strong>8,549</strong>
-                <span>Visitors</span>
+                <strong>{calls.length.toLocaleString()}</strong>
+                <span>Calls</span>
               </div>
             </div>
             <div className="legend">
-              <Legend color="purple" name="Direct" value="62%" />
-              <Legend color="blue" name="Social" value="24%" />
-              <Legend color="green" name="Referral" value="14%" />
+              {callOutcomes.map((outcome) => (
+                <Legend
+                  key={outcome.name}
+                  color={outcome.color}
+                  name={outcome.name}
+                  value={`${outcome.count} (${calls.length ? Math.round((outcome.count / calls.length) * 100) : 0}%)`}
+                />
+              ))}
             </div>
           </div>
         </article>
@@ -1145,7 +1160,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
           <div className="panel-head">
             <div>
               <h2 className="panel-title">Recent orders</h2>
-              <p className="panel-subtitle">Keep track of your latest sales</p>
+              <p className="panel-subtitle">Latest orders saved in the database</p>
             </div>
             <div className="table-head-actions">
               <button className="subtle-button" onClick={onExport}>
@@ -1153,7 +1168,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
               </button>
               <button
                 className="subtle-button"
-                onClick={() => onToast("You're viewing all recent orders.")}
+                onClick={() => onToast("You're viewing the latest saved orders.")}
               >
                 View all
               </button>
@@ -1171,7 +1186,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
                 </tr>
               </thead>
               <tbody>
-                {orders.map((order) => (
+                {orders.slice(0, 5).map((order) => (
                   <tr key={order.id}>
                     <td>{order.id}</td>
                     <td>
@@ -1192,40 +1207,32 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
               </tbody>
             </table>
             {orders.length === 0 && (
-              <p className="empty-state">No matching orders.</p>
+              <p className="empty-state">No saved orders found.</p>
             )}
           </div>
         </article>
         <article className="panel glass">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">Recent activity</h2>
-              <p className="panel-subtitle">
-                The latest updates from your store
-              </p>
+              <h2 className="panel-title">Recent calls</h2>
+              <p className="panel-subtitle">Latest call activity saved in the database</p>
             </div>
           </div>
           <div className="activity-list">
-            <ActivityItem
-              icon={ShoppingBag}
-              title="New order received"
-              text="Sample Customer A placed an order for $248.00"
-              time="12 minutes ago"
-            />
-            <ActivityItem
-              icon={Check}
-              title="Payment confirmed"
-              text="Order #ORD-7824 was paid successfully"
-              time="48 minutes ago"
-              mint
-            />
-            <ActivityItem
-              icon={UserRound}
-              title="New customer joined"
-              text="Olivia Martinez created an account"
-              time="2 hours ago"
-              amber
-            />
+            {calls.slice(0, 4).map((call) => (
+              <ActivityItem
+                key={call.id}
+                icon={Phone}
+                title={call.outcome || "Call received"}
+                text={`${call.caller || "Unknown caller"} · ${call.reason || "No reason recorded"}`}
+                time={formatActivityDate(call.createdAt)}
+                mint={call.kind === "handled"}
+                amber={call.kind === "escalated"}
+              />
+            ))}
+            {calls.length === 0 && (
+              <p className="empty-state">No saved calls found.</p>
+            )}
           </div>
         </article>
       </section>
@@ -1233,7 +1240,7 @@ function Overview({ period, onPeriodChange, orders, onExport, onToast }) {
   );
 }
 
-function Metric({ label, value, trend, icon: Icon, tone, down = false }) {
+function Metric({ label, value, note, icon: Icon, tone }) {
   return (
     <article className="metric-card glass">
       <div className="metric-top">
@@ -1243,10 +1250,7 @@ function Metric({ label, value, trend, icon: Icon, tone, down = false }) {
         </span>
       </div>
       <div className="metric-value">{value}</div>
-      <div className="metric-bottom">
-        <span className={`trend${down ? " down" : ""}`}>{trend}</span>
-        <span>vs. last month</span>
-      </div>
+      <div className="metric-bottom">{note}</div>
     </article>
   );
 }

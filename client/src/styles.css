@@ -278,9 +278,7 @@
     .metric-icon.green { color: #27b98a; background: rgba(39, 185, 138, .12); }
     .metric-icon.orange { color: #eea34d; background: rgba(238, 163, 77, .14); }
     .metric-value { margin-top: 11px; font-size: 24px; font-weight: 740; letter-spacing: -.8px; }
-    .metric-bottom { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: #9aa4b6; font-size: 9px; }
-    .trend { color: #23ae81; font-weight: 700; }
-    .trend.down { color: #e87989; }
+    .metric-bottom { margin-top: 8px; color: #9aa4b6; font-size: 9px; }
     .chart-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, .92fr); gap: 17px; margin-bottom: 18px; }
     .panel { min-width: 0; padding: 19px 20px; border-radius: 16px; }
     .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -304,6 +302,7 @@
     .donut .segment-a { stroke: #7365ed; stroke-dasharray: 220 314; stroke-linecap: round; }
     .donut .segment-b { stroke: #75a2f5; stroke-dasharray: 53 314; stroke-dashoffset: -228; stroke-linecap: round; }
     .donut .segment-c { stroke: #51c7a2; stroke-dasharray: 27 314; stroke-dashoffset: -290; stroke-linecap: round; }
+    .donut .segment-d { stroke: #f0a250; stroke-linecap: round; }
     .donut-center { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; }
     .donut-center strong { font-size: 21px; letter-spacing: -.8px; }
     .donut-center span { margin-top: 3px; color: var(--muted); font-size: 9px; }
@@ -571,6 +570,8 @@
     .legend-dot.purple { background: #7365ed; }
     .legend-dot.blue { background: #75a2f5; }
     .legend-dot.green { background: #51c7a2; }
+    .legend-dot.orange { background: #f0a250; }
+    .dashboard-data-error { margin: 0; padding: 10px 12px; border: 1px solid rgba(214,91,105,.2); border-radius: 10px; color: #b34250; background: rgba(255,241,242,.85); font-size: 11px; }
     .subtle-button { display: inline-flex; align-items: center; gap: 5px; }
     .subtle-button svg { width: 13px; height: 13px; }
     .status.completed, .status.transferred { color: #24a77a; background: rgba(39, 185, 138, .1); }
