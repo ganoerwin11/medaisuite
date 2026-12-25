@@ -149,7 +149,6 @@ function Dashboard() {
   const [search, setSearch] = useState("");
   const [period, setPeriod] = useState("Month");
   const [callFilter, setCallFilter] = useState("all");
-  const [selectedCallId, setSelectedCallId] = useState("call-1042");
   const [settings, setSettings] = useState(defaultReceptionistSettings);
   const provider = settings.telephonyProvider;
   const [twilioStatus, setTwilioStatus] = useState({ configured: false });
@@ -197,11 +196,6 @@ function Dashboard() {
           const nextCalls = await callsResponse.json();
           if (Array.isArray(nextCalls)) {
             setCalls(nextCalls);
-            setSelectedCallId((currentId) =>
-              currentId && nextCalls.some((call) => call.id === currentId)
-                ? currentId
-                : nextCalls[0]?.id ?? "",
-            );
           } else failures.push("calls");
         } else {
           failures.push("calls");
@@ -243,14 +237,6 @@ function Dashboard() {
     return () => window.clearInterval(refreshCalls);
   }, []);
 
-  useEffect(() => {
-    if (!calls.some((call) => call.id === selectedCallId)) {
-      setSelectedCallId(calls[0]?.id ?? "");
-    }
-  }, [calls, selectedCallId]);
-
-  const selectedCall =
-    calls.find((call) => call.id === selectedCallId) ?? calls[0];
   const telephonyAdapter = useMemo(
     () => new TelephonyProviderAdapter(provider || "unconfigured", apiFetch),
     [provider, apiFetch],
@@ -597,7 +583,6 @@ function Dashboard() {
       twilioConfigured={twilioStatus.configured}
       callFilter={callFilter}
       calls={filteredCalls}
-      selectedCall={selectedCall}
       onProviderChange={handleProviderChange}
       onSpeechProviderChange={(value) =>
         saveSettings({ speechProvider: value })
@@ -612,7 +597,6 @@ function Dashboard() {
         saveSettings({ enabled: event.target.checked })
       }
       onCallFilter={setCallFilter}
-      onSelectCall={setSelectedCallId}
       onTest={handleTestReceptionist}
       onToast={setToast}
     />
@@ -1420,7 +1404,6 @@ function Receptionist({
   twilioConfigured,
   callFilter,
   calls: visibleCalls,
-  selectedCall,
   onProviderChange,
   onSpeechProviderChange,
   onSettingChange,
@@ -1431,10 +1414,22 @@ function Receptionist({
   onClinicsSave,
   onEnabledChange,
   onCallFilter,
-  onSelectCall,
   onTest,
   onToast,
 }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [summaryCall, setSummaryCall] = useState(null);
+  const pageCount = Math.max(1, Math.ceil(visibleCalls.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageCalls = visibleCalls.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
+  const firstVisibleCall = visibleCalls.length
+    ? (currentPage - 1) * pageSize + 1
+    : 0;
+  const lastVisibleCall = Math.min(currentPage * pageSize, visibleCalls.length);
   const providerName =
     provider === "twilio"
       ? "Twilio"
@@ -1450,6 +1445,16 @@ function Receptionist({
       : provider === "twilio"
         ? "Enabled · Twilio not configured"
         : "Enabled · select a telephony provider";
+
+  useEffect(() => {
+    if (!summaryCall) return undefined;
+    function handleKeyDown(event) {
+      if (event.key === "Escape") setSummaryCall(null);
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [summaryCall]);
+
   return (
     <div data-provider-adapter={providerAdapter.provider}>
       <section className="module-intro">
@@ -1724,7 +1729,10 @@ function Receptionist({
               <button
                 key={value}
                 className={callFilter === value ? "selected" : ""}
-                onClick={() => onCallFilter(value)}
+                onClick={() => {
+                  onCallFilter(value);
+                  setPage(1);
+                }}
               >
                 {label}
               </button>
@@ -1745,7 +1753,7 @@ function Receptionist({
               </tr>
             </thead>
             <tbody>
-              {visibleCalls.map((call) => (
+              {pageCalls.map((call) => (
                 <tr key={call.id}>
                   <td>{call.caller}</td>
                   <td>
@@ -1762,7 +1770,7 @@ function Receptionist({
                   <td>
                     <button
                       className="text-button"
-                      onClick={() => onSelectCall(call.id)}
+                      onClick={() => setSummaryCall(call)}
                     >
                       View summary
                     </button>
@@ -1775,24 +1783,106 @@ function Receptionist({
             <p className="empty-state">No matching calls.</p>
           )}
         </div>
-        <div className="call-detail" aria-live="polite">
-          <div>
-            <h3>{selectedCall.title}</h3>
-            {selectedCall.lines.map(([speaker, text], index) => (
-              <p
-                className="transcript-line"
-                key={`${selectedCall.id}-${index}`}
-              >
-                <strong>{speaker}:</strong> {text}
-              </p>
-            ))}
-          </div>
-          <div>
-            <h3>Call summary</h3>
-            <div className="summary-box">{selectedCall.summary}</div>
+        <div className="call-pagination">
+          <label className="call-page-size">
+            <span>Rows per page</span>
+            <select
+              aria-label="Calls per page"
+              value={pageSize}
+              onChange={(event) => {
+                setPageSize(Number(event.target.value));
+                setPage(1);
+              }}
+            >
+              {[10, 20, 50, 100].map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="call-page-range">
+            {firstVisibleCall}–{lastVisibleCall} of {visibleCalls.length}
+          </span>
+          <div className="call-page-controls" aria-label="Call list pages">
+            <button
+              type="button"
+              className="call-page-button"
+              aria-label="Previous page"
+              disabled={currentPage === 1}
+              onClick={() => setPage(currentPage - 1)}
+            >
+              Previous
+            </button>
+            <span>
+              Page {currentPage} of {pageCount}
+            </span>
+            <button
+              type="button"
+              className="call-page-button"
+              aria-label="Next page"
+              disabled={currentPage === pageCount}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              Next
+            </button>
           </div>
         </div>
       </section>
+      {summaryCall && (
+        <div
+          className="call-summary-overlay"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSummaryCall(null);
+          }}
+        >
+          <section
+            className="call-summary-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="call-summary-title"
+          >
+            <div className="call-summary-header">
+              <div>
+                <p className="call-summary-eyebrow">Call summary</p>
+                <h2 id="call-summary-title">
+                  {summaryCall.title || summaryCall.caller || "Call details"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="call-summary-close"
+                aria-label="Close call summary"
+                onClick={() => setSummaryCall(null)}
+              >
+                <X />
+              </button>
+            </div>
+            <div className="call-summary-content">
+              {summaryCall.lines?.length > 0 && (
+                <div>
+                  <h3>Transcript</h3>
+                  {summaryCall.lines.map(([speaker, text], index) => (
+                    <p
+                      className="transcript-line"
+                      key={`${summaryCall.id}-${index}`}
+                    >
+                      <strong>{speaker}:</strong> {text}
+                    </p>
+                  ))}
+                </div>
+              )}
+              <div>
+                <h3>Summary</h3>
+                <div className="summary-box">
+                  {summaryCall.summary ||
+                    "No summary is available for this call."}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
