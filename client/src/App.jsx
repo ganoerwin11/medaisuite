@@ -283,7 +283,7 @@ function Dashboard() {
             .includes(search.toLowerCase());
         return matchesFilter && matchesSearch;
       }),
-    [callFilter, search],
+    [calls, callFilter, search],
   );
 
   useEffect(() => {
