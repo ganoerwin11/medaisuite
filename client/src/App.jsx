@@ -169,6 +169,7 @@ function Dashboard() {
   });
   const [orders, setOrders] = useState([]);
   const [calls, setCalls] = useState([]);
+  const [callsLoadError, setCallsLoadError] = useState("");
   const [dashboardDataError, setDashboardDataError] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
@@ -196,9 +197,14 @@ function Dashboard() {
           const nextCalls = await callsResponse.json();
           if (Array.isArray(nextCalls)) {
             setCalls(nextCalls);
-          } else failures.push("calls");
+            setCallsLoadError("");
+          } else {
+            failures.push("calls");
+            setCallsLoadError("Calls could not be loaded from the database.");
+          }
         } else {
           failures.push("calls");
+          setCallsLoadError("Calls could not be loaded from the database.");
         }
 
         if (twilioStatusResponse.ok) {
@@ -217,6 +223,7 @@ function Dashboard() {
         );
       } catch (error) {
         console.error("Could not load dashboard data.", error);
+        setCallsLoadError("Calls could not be loaded. Please try again.");
         setDashboardDataError(
           "Dashboard data could not be loaded. Please try again.",
         );
@@ -227,11 +234,20 @@ function Dashboard() {
     const refreshCalls = window.setInterval(async () => {
       try {
         const response = await apiFetch("/api/calls");
-        if (!response.ok) return;
+        if (!response.ok) {
+          setCallsLoadError("Calls could not be loaded from the database.");
+          return;
+        }
         const nextCalls = await response.json();
-        if (Array.isArray(nextCalls)) setCalls(nextCalls);
+        if (Array.isArray(nextCalls)) {
+          setCalls(nextCalls);
+          setCallsLoadError("");
+        } else {
+          setCallsLoadError("Calls could not be loaded from the database.");
+        }
       } catch (error) {
         console.warn("Could not refresh calls for the dashboard.", error);
+        setCallsLoadError("Calls could not be loaded. Please try again.");
       }
     }, 15000);
     return () => window.clearInterval(refreshCalls);
@@ -583,6 +599,7 @@ function Dashboard() {
       twilioConfigured={twilioStatus.configured}
       callFilter={callFilter}
       calls={filteredCalls}
+      callsLoadError={callsLoadError}
       onProviderChange={handleProviderChange}
       onSpeechProviderChange={(value) =>
         saveSettings({ speechProvider: value })
@@ -1404,6 +1421,7 @@ function Receptionist({
   twilioConfigured,
   callFilter,
   calls: visibleCalls,
+  callsLoadError,
   onProviderChange,
   onSpeechProviderChange,
   onSettingChange,
@@ -1779,9 +1797,13 @@ function Receptionist({
               ))}
             </tbody>
           </table>
-          {visibleCalls.length === 0 && (
+          {callsLoadError ? (
+            <p className="empty-state" role="alert">
+              {callsLoadError}
+            </p>
+          ) : visibleCalls.length === 0 ? (
             <p className="empty-state">No matching calls.</p>
-          )}
+          ) : null}
         </div>
         <div className="call-pagination">
           <label className="call-page-size">

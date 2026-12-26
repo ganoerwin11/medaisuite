@@ -104,6 +104,26 @@ function transcriptionLanguage(configuration) {
   return language === "fil" ? "tl" : language;
 }
 
+function twilioSpeechLanguage(configuration) {
+  const language = configuredAssistantLanguage(configuration);
+  const languageMap = {
+    en: "en-US",
+    es: "es-MX",
+    fil: "tl-PH",
+    fr: "fr-FR",
+    de: "de-DE",
+    it: "it-IT",
+    pt: "pt-BR",
+    zh: "zh-CN",
+    ja: "ja-JP",
+    ko: "ko-KR",
+    hi: "hi-IN",
+    ar: "ar-SA",
+    vi: "vi-VN",
+  };
+  return languageMap[language] || "en-US";
+}
+
 function assistantLanguageInstruction(configuration) {
   const language = configuredAssistantLanguage(configuration);
   return `Always communicate only in language code "${language}". Do not switch to the user's language, even if the user asks you to. Translate every spoken or written response into this assigned language, regardless of the language used by the caller.`;
@@ -1112,13 +1132,15 @@ const MAX_SPEECH_RETRIES = 2;
 const MAX_CALL_TURNS = 20;
 const CALL_END_PATTERN = /\b(goodbye|bye|that'?s all|that is all|nothing else|no thanks|no thank you|hang ?up)\b/i;
 
-function buildConversationTwiml(prompt, { baseUrl, retry }) {
+function buildConversationTwiml(prompt, { baseUrl, retry, language = "en-US" }) {
   const VoiceResponse = twilio.twiml.VoiceResponse;
   const response = new VoiceResponse();
   const gather = response.gather({
     input: "speech",
     action: `${baseUrl}/api/voice/twilio/converse?retry=${retry}`,
     method: "POST",
+    language,
+    speechModel: "phone_call",
     speechTimeout: "auto",
     timeout: 5,
     bargeIn: true,
@@ -1497,13 +1519,18 @@ app.get("/api/voice/twilio/status", requireAuth, requireRole(...STAFF_ROLES), as
   }
 });
 
-async function generateAiGreeting(from) {
+async function generateAiGreeting(from, configuration = {}) {
   const intro =
     "Hello! My name is Vanessa, and I’m your Virtual Assistant. Before we begin, I’d like to let you know that this call may be recorded for quality assurance and training purposes. How may I assist you today?";
   const fallback = intro;
 
   if (!openaiClient) {
-    return fallback;
+    return translateReply(
+      fallback,
+      configuredAssistantLanguage(configuration),
+      configuration,
+      true,
+    );
   }
 
   try {
@@ -1521,6 +1548,7 @@ async function generateAiGreeting(from) {
           content:
             `Use this required introduction for a caller from ${from}, preserving its meaning and all required details: "${intro}" ` +
             "Keep the assistant's name Vanessa, the Virtual Assistant identity, the recording notice, and the closing question. " +
+            `Communicate only in language code "${configuredAssistantLanguage(configuration)}". ` +
             "Do not add claims or questions. Return only the introduction.",
         },
       ],
@@ -1593,7 +1621,8 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
     return res.send(buildClosingTwiml(message));
   }
 
-  const message = await generateAiGreeting(from);
+  const receptionistConfiguration = await readReceptionistConfiguration();
+  const message = await generateAiGreeting(from, receptionistConfiguration);
   await insertInboundCall({
     id: callId,
     from,
@@ -1613,10 +1642,16 @@ app.post("/api/voice/twilio/incoming", async (req, res) => {
     baseUrl,
     previousResponseId: null,
     turns: 0,
+    assignedLanguage: configuredAssistantLanguage(receptionistConfiguration),
+    receptionistConfiguration,
   };
   callSessions.set(callId, session);
   await saveCallProgress(callId, session);
-  res.send(buildConversationTwiml(message, { baseUrl, retry: 0 }));
+  res.send(buildConversationTwiml(message, {
+    baseUrl,
+    retry: 0,
+    language: twilioSpeechLanguage(receptionistConfiguration),
+  }));
 });
 
 // Drives a free-form AI conversation for the call, following the assistant's VMA
@@ -1635,6 +1670,22 @@ async function readReceptionistInstructions() {
   }
 }
 
+async function readReceptionistConfiguration() {
+  try {
+    const assistant = await Assistant.findOne({
+      where: { active: true },
+      include: [{ model: AssistantConfiguration, as: "configuration" }],
+      order: [["createdAt", "ASC"]],
+    });
+    return assistant?.configuration?.get
+      ? assistant.configuration.get({ plain: true })
+      : { ...(assistant?.configuration || {}) };
+  } catch (error) {
+    console.warn("Could not read receptionist assistant configuration:", error.message);
+    return {};
+  }
+}
+
 app.post("/api/voice/twilio/converse", async (req, res) => {
   const callId = req.body?.CallSid;
   const session = callSessions.get(callId);
@@ -1650,13 +1701,24 @@ app.post("/api/voice/twilio/converse", async (req, res) => {
 
   const retry = Number(req.query.retry) || 0;
   const speech = String(req.body?.SpeechResult || "").trim();
+  const speechConfidence = Number(req.body?.Confidence);
+  console.info("Twilio speech result", {
+    callId,
+    retry,
+    speech,
+    confidence: Number.isFinite(speechConfidence) ? speechConfidence : null,
+  });
   const lastPrompt =
     session.transcript[session.transcript.length - 1]?.[1] ||
     "Could you repeat that, please?";
 
   if (!speech && retry < MAX_SPEECH_RETRIES) {
     return res.send(
-      buildConversationTwiml(lastPrompt, { baseUrl: session.baseUrl, retry: retry + 1 }),
+      buildConversationTwiml(lastPrompt, {
+        baseUrl: session.baseUrl,
+        retry: retry + 1,
+        language: twilioSpeechLanguage(session.receptionistConfiguration),
+      }),
     );
   }
 
@@ -1735,12 +1797,22 @@ app.post("/api/voice/twilio/converse", async (req, res) => {
   }
   if (!reply) {
     reply = "I'm sorry, could you say that again?";
+    reply = await translateReply(
+      reply,
+      session.assignedLanguage,
+      session.receptionistConfiguration,
+      true,
+    );
   }
 
   session.turns += 1;
   session.transcript.push(["AI receptionist", reply]);
   await saveCallProgress(callId, session);
-  res.send(buildConversationTwiml(reply, { baseUrl: session.baseUrl, retry: 0 }));
+  res.send(buildConversationTwiml(reply, {
+    baseUrl: session.baseUrl,
+    retry: 0,
+    language: twilioSpeechLanguage(session.receptionistConfiguration),
+  }));
 });
 
 app.post("/api/voice/twilio/status", async (req, res) => {
@@ -2222,7 +2294,12 @@ app.get("/api/orders", requireAuth, requireRole(...STAFF_ROLES), async (_req, re
 });
 
 app.get("/api/calls", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
-  res.json(await readCalls());
+  try {
+    res.json(await readCalls());
+  } catch (error) {
+    console.error("Could not load calls from the database.", error);
+    res.status(500).json({ message: "Could not load calls from the database." });
+  }
 });
 
 app.post("/api/voice/calls/incoming", async (req, res) => {
@@ -2307,6 +2384,7 @@ export {
   lockAssignedLanguage,
   normalizeSdpOffer,
   runAppointmentTool,
+  twilioSpeechLanguage,
   validateTimeRange,
 };
 

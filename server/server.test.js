@@ -14,6 +14,7 @@ const {
   lockAssignedLanguage,
   normalizeSdpOffer,
   runAppointmentTool,
+  twilioSpeechLanguage,
   validateTimeRange,
 } = await import("./server.js");
 const { localDateTimeToISO } = await import("./clinicAvailability.js");
@@ -105,6 +106,20 @@ test("twilio status endpoint is present and responds with configuration info", a
       body.phoneNumber === null || typeof body.phoneNumber === "string",
     );
     assert.ok(body.webhookUrl === null || typeof body.webhookUrl === "string");
+  });
+});
+
+test("recent calls endpoint returns saved call records for staff", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/calls`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    assert.equal(response.status, 200);
+    const calls = await response.json();
+    assert.ok(Array.isArray(calls));
+    assert.ok(calls.some((call) => call.id === "call-1001"));
   });
 });
 
@@ -205,13 +220,22 @@ test("conversation language remains locked after assistant configuration changes
 test("Twilio conversation prompts allow the caller to interrupt the assistant", () => {
   const twiml = buildConversationTwiml(
     "Hello! My name is Vanessa, and I’m your Virtual Assistant.",
-    { baseUrl: "https://example.test", retry: 0 },
+    { baseUrl: "https://example.test", retry: 0, language: "tl-PH" },
   );
 
   assert.match(twiml, /bargeIn="true"/);
   assert.match(twiml, /<Gather[^>]*bargeIn="true"/);
+  assert.match(twiml, /language="tl-PH"/);
+  assert.match(twiml, /speechModel="phone_call"/);
   assert.match(twiml, /action="https:\/\/example\.test\/api\/voice\/twilio\/converse\?retry=0"/);
   assert.match(twiml, /<Say voice="alice">Hello! My name is Vanessa/);
+});
+
+test("Twilio speech recognition uses the assistant language", () => {
+  assert.equal(twilioSpeechLanguage({ language: "fil" }), "tl-PH");
+  assert.equal(twilioSpeechLanguage({ language: "en" }), "en-US");
+  assert.equal(twilioSpeechLanguage({ language: "es" }), "es-MX");
+  assert.equal(twilioSpeechLanguage({}), "en-US");
 });
 
 test("localDateTimeToISO converts a clinic-local date and time into an absolute timestamp", () => {
