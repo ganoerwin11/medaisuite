@@ -38,11 +38,13 @@ import {
   ROLES,
   STAFF_ROLES,
   createAuthMiddleware,
+  createLoginRateLimiter,
   ensureDefaultAdmin,
   findUserForLogin,
   hashPassword,
   sanitizeUser,
   signToken,
+  validateAuthEnvironment,
   verifyPassword,
 } from "./auth.js";
 import {
@@ -309,6 +311,13 @@ const fallbackCalls = [
 
 let pgReady = false;
 const { requireAuth, requireRole } = createAuthMiddleware(() => pgReady);
+const loginRateLimiter = createLoginRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: Number.isInteger(Number(process.env.LOGIN_RATE_LIMIT_MAX))
+    && Number(process.env.LOGIN_RATE_LIMIT_MAX) > 0
+    ? Number(process.env.LOGIN_RATE_LIMIT_MAX)
+    : 10,
+});
 
 const defaultClinics = ["Sample Clinic", "Satellite Clinic"];
 const defaultSettings = {
@@ -1055,6 +1064,8 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
   ) {
     return res.status(400).json({ message: "A valid WebRTC offer is required." });
   }
+  const started = Date.now();
+  let stage = "prepare_conversation";
   try {
     const assistant = await Assistant.findByPk(widget.assistantId, {
       include: [{ model: AssistantConfiguration, as: "configuration" }],
@@ -1092,11 +1103,14 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
         content: voiceGreeting,
       });
     }
+    stage = "openai.realtime.calls.create";
     const response = await openaiClient.realtime.calls.create({ sdp, session });
+    stage = "read_openai_sdp_answer";
     const answerSdp = await response.text();
     if (!answerSdp.trim().startsWith("v=0")) {
       throw new Error("OpenAI returned an invalid SDP answer.");
     }
+    stage = "persist_voice_session";
     await voiceSession.update({
       providerSessionId: null,
       expiresAt: new Date(Date.now() + 30 * 60 * 1000),
@@ -1107,7 +1121,21 @@ app.post("/api/public/widgets/:widgetId/voice/session", async (req, res) => {
     res.set("Cache-Control", "no-store");
     res.status(201).json({ sdp: answerSdp, session, expiresAt: voiceSession.expiresAt });
   } catch (error) {
-    await ApiLog.create({ provider: "openai", endpoint: "realtime.calls.create", statusCode: 502, latencyMs: 0, error: error.message });
+    const details = {
+      stage,
+      providerStatus: error?.status || null,
+      providerCode: error?.code || null,
+      providerRequestId: error?.request_id || null,
+      message: error?.message || String(error),
+    };
+    console.error("Voice chat initialization failed:", details);
+    await ApiLog.create({
+      provider: "openai",
+      endpoint: "realtime.calls.create",
+      statusCode: 502,
+      latencyMs: Date.now() - started,
+      error: JSON.stringify(details),
+    });
     res.status(502).json({ message: "Could not initialize voice chat." });
   }
 });
@@ -1328,7 +1356,7 @@ registerClinicAvailabilityRoutes(app, { requireAuth, requireRole, requireDatabas
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", loginRateLimiter, async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
   if (!email || !password) {
@@ -2389,6 +2417,7 @@ export {
 };
 
 if (process.env.NODE_ENV !== "test") {
+  validateAuthEnvironment();
   await initializeDatabase();
   app.listen(PORT, () => {
     console.log(`Express API running on http://localhost:${PORT}`);

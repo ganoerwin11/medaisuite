@@ -3,12 +3,70 @@ import jwt from "jsonwebtoken";
 import { User } from "./db.js";
 
 const SALT_ROUNDS = 10;
-const JWT_SECRET = process.env.JWT_SECRET || "dev-insecure-secret-change-me";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "8h";
 export const ROLES = ["admin", "staff", "doctor", "client"];
 // Roles that can see clinic-wide data. Clients only see their own appointments.
 export const STAFF_ROLES = ["admin", "staff", "doctor"];
 export const FALLBACK_ADMIN_ID = "fallback-admin";
+
+function getJwtSecret() {
+  const secret = String(process.env.JWT_SECRET || "").trim();
+  if (secret) return secret;
+
+  if (process.env.NODE_ENV !== "production") {
+    throw new Error(
+      "JWT_SECRET is required. Set it in .env before starting the authentication service.",
+    );
+  }
+  throw new Error("JWT_SECRET is required in production.");
+}
+
+export function validateAuthEnvironment(env = process.env) {
+  if (!String(env.JWT_SECRET || "").trim()) {
+    throw new Error(
+      env.NODE_ENV === "production"
+        ? "JWT_SECRET is required in production."
+        : "JWT_SECRET is required. Set it in .env before starting the authentication service.",
+    );
+  }
+  if (!String(env.ADMIN_PASSWORD || "").trim()) {
+    throw new Error(
+      env.NODE_ENV === "production"
+        ? "ADMIN_PASSWORD is required in production."
+        : "ADMIN_PASSWORD is required. Set it in .env before starting the authentication service.",
+    );
+  }
+  return true;
+}
+
+export function createLoginRateLimiter({ windowMs = 15 * 60 * 1000, max = 10 } = {}) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 5000) {
+      for (const [key, entry] of hits) {
+        if (entry.resetAt <= now) hits.delete(key);
+      }
+    }
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const key = `${req.ip || "unknown"}:${email || "missing"}`;
+    const entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      hits.set(key, { count: 0, resetAt: now + windowMs });
+    } else if (entry.count >= max) {
+      res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.status(429).json({ message: "Too many login attempts. Please try again later." });
+    }
+
+    const current = hits.get(key);
+    res.once?.("finish", () => {
+      if (res.statusCode === 401) {
+        current.count += 1;
+      }
+    });
+    next();
+  };
+}
 
 export async function hashPassword(password) {
   return bcrypt.hash(String(password), SALT_ROUNDS);
@@ -21,13 +79,13 @@ export async function verifyPassword(password, hash) {
 export function signToken(user) {
   return jwt.sign(
     { sub: String(user.id), email: user.email, role: user.role },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN },
   );
 }
 
 export function verifyToken(token) {
-  return jwt.verify(token, JWT_SECRET);
+  return jwt.verify(token, getJwtSecret(), { algorithms: ["HS256"] });
 }
 
 export function sanitizeUser(user) {
@@ -38,9 +96,9 @@ export function sanitizeUser(user) {
 }
 
 function extractToken(req) {
-  const header = req.headers.authorization || "";
-  const [scheme, token] = header.split(" ");
-  return scheme === "Bearer" && token ? token : null;
+  const header = String(req.headers.authorization || "").trim();
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  return match ? match[1].trim() : null;
 }
 
 // Lazily builds the demo administrator used only while PostgreSQL is not connected,
@@ -48,16 +106,18 @@ function extractToken(req) {
 let fallbackAdminPromise = null;
 export function getFallbackAdmin() {
   if (!fallbackAdminPromise) {
-    fallbackAdminPromise = hashPassword(process.env.ADMIN_PASSWORD || "ChangeMe123!").then(
-      (passwordHash) => ({
-        id: FALLBACK_ADMIN_ID,
-        fullName: process.env.ADMIN_NAME || "Clinic Administrator",
-        email: (process.env.ADMIN_EMAIL || "admin@clinic.local").toLowerCase(),
-        passwordHash,
-        role: "admin",
-        active: true,
-      }),
-    );
+    const password = String(process.env.ADMIN_PASSWORD || "").trim();
+    if (!password) {
+      return Promise.reject(new Error("ADMIN_PASSWORD is required. Set it in .env."));
+    }
+    fallbackAdminPromise = hashPassword(password).then((passwordHash) => ({
+      id: FALLBACK_ADMIN_ID,
+      fullName: process.env.ADMIN_NAME || "Clinic Administrator",
+      email: (process.env.ADMIN_EMAIL || "admin@clinic.local").toLowerCase(),
+      passwordHash,
+      role: "admin",
+      active: true,
+    }));
   }
   return fallbackAdminPromise;
 }
@@ -68,18 +128,14 @@ export async function ensureDefaultAdmin() {
   if (count > 0) return null;
 
   const email = (process.env.ADMIN_EMAIL || "admin@clinic.local").toLowerCase();
-  const password = process.env.ADMIN_PASSWORD || "ChangeMe123!";
+  const password = String(process.env.ADMIN_PASSWORD || "").trim();
+  if (!password) {
+    throw new Error("ADMIN_PASSWORD is required. Set it in .env.");
+  }
   const fullName = process.env.ADMIN_NAME || "Clinic Administrator";
 
   const passwordHash = await hashPassword(password);
   const admin = await User.create({ fullName, email, passwordHash, role: "admin", active: true });
-
-  if (!process.env.ADMIN_PASSWORD) {
-    console.warn(
-      `No ADMIN_PASSWORD was set. Created default admin ${email} with a temporary password. ` +
-        "Set ADMIN_EMAIL/ADMIN_PASSWORD in .env and change this password immediately.",
-    );
-  }
 
   return admin;
 }
@@ -100,8 +156,14 @@ export function createAuthMiddleware(isDatabaseReady) {
       return res.status(401).json({ message: "Authentication required." });
     }
 
+    let payload;
     try {
-      const payload = verifyToken(token);
+      payload = verifyToken(token);
+    } catch (error) {
+      return res.status(401).json({ message: "Invalid or expired session." });
+    }
+
+    try {
       let user;
       if (payload.sub === FALLBACK_ADMIN_ID) {
         user = isDatabaseReady() ? null : await getFallbackAdmin();
@@ -114,7 +176,7 @@ export function createAuthMiddleware(isDatabaseReady) {
       req.user = user;
       next();
     } catch (error) {
-      return res.status(401).json({ message: "Invalid or expired session." });
+      return res.status(503).json({ message: "Authentication service temporarily unavailable." });
     }
   }
 

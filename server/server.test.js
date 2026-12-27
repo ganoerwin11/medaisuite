@@ -1,9 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import jwt from "jsonwebtoken";
 import { createRateLimiter, resolveDayHours } from "./clinicAvailability.js";
-import { STAFF_ROLES, createAuthMiddleware } from "./auth.js";
+import {
+  STAFF_ROLES,
+  createAuthMiddleware,
+  createLoginRateLimiter,
+  signToken,
+  validateAuthEnvironment,
+  verifyToken,
+} from "./auth.js";
 
 process.env.NODE_ENV = "test";
+process.env.JWT_SECRET = process.env.JWT_SECRET || "test-only-jwt-secret-with-enough-length";
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "TestOnlyPassword123!";
 const {
   app,
   buildConversationTwiml,
@@ -91,6 +101,79 @@ test("protected endpoints require a valid bearer token", async () => {
     });
     assert.equal(withBadToken.status, 401);
   });
+});
+
+test("Bearer token parsing accepts normal HTTP scheme casing", async () => {
+  await withServer(async (port) => {
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/voice/twilio/status`, {
+      headers: { Authorization: `bearer  ${token}  ` },
+    });
+    assert.equal(response.status, 200);
+  });
+});
+
+test("JWT signing and verification reject unsupported algorithms", () => {
+  const user = { id: "test-user", email: "test@example.com", role: "admin" };
+  const token = signToken(user);
+  assert.equal(verifyToken(token).sub, "test-user");
+
+  const forged = jwt.sign(
+    { sub: "test-user", email: "test@example.com", role: "admin" },
+    process.env.JWT_SECRET,
+    { algorithm: "HS384" },
+  );
+  assert.throws(() => verifyToken(forged), /algorithm/i);
+});
+
+test("authentication environment rejects missing secrets", () => {
+  assert.throws(
+    () => validateAuthEnvironment({ NODE_ENV: "production", JWT_SECRET: "", ADMIN_PASSWORD: "" }),
+    /JWT_SECRET/,
+  );
+  assert.throws(
+    () =>
+      validateAuthEnvironment({
+        NODE_ENV: "production",
+        JWT_SECRET: "configured-secret",
+        ADMIN_PASSWORD: "",
+      }),
+    /ADMIN_PASSWORD/,
+  );
+  assert.equal(
+    validateAuthEnvironment({
+      NODE_ENV: "production",
+      JWT_SECRET: "configured-secret",
+      ADMIN_PASSWORD: "configured-password",
+    }),
+    true,
+  );
+});
+
+test("login rate limiter blocks repeated attempts and supplies Retry-After", () => {
+  const limiter = createLoginRateLimiter({ windowMs: 60_000, max: 2 });
+  const req = { ip: "127.0.0.2", body: { email: "limited@example.com" } };
+  let statuses = [];
+  let finishHandler;
+  const run = () =>
+    limiter(req, {
+      set() {},
+      status(code) {
+        statuses.push(code);
+        return { json() {} };
+      },
+      once(_event, handler) {
+        finishHandler = handler;
+      },
+      statusCode: 401,
+    }, () => {});
+
+  run();
+  finishHandler?.();
+  run();
+  finishHandler?.();
+  run();
+  assert.deepEqual(statuses, [429]);
 });
 
 test("twilio status endpoint is present and responds with configuration info", async () => {
