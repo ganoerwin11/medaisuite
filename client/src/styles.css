@@ -316,6 +316,13 @@
     .subtle-button { padding: 7px 9px; border: 1px solid #e8ebf2; border-radius: 8px; background: rgba(255, 255, 255, .65); color: #79859b; font-size: 9px; font-weight: 600; cursor: pointer; }
     .subtle-button:hover { color: var(--purple); border-color: #d7d2fa; }
     .table-scroll { overflow-x: auto; }
+    .error-logs-table { width: 100%; border-collapse: collapse; min-width: 760px; }
+    .error-logs-table th { padding: 11px 10px; color: var(--muted); font-size: 9px; text-align: left; text-transform: uppercase; letter-spacing: .06em; }
+    .error-logs-table td { max-width: 360px; padding: 12px 10px; border-top: 1px solid var(--line); font-size: 11px; vertical-align: top; }
+    .error-level { display: inline-block; border-radius: 999px; padding: 3px 8px; color: #b64b5f; background: rgba(207, 75, 105, .11); text-transform: uppercase; font-size: 8px; font-weight: 800; }
+    .error-message { color: var(--ink); overflow-wrap: anywhere; }
+    .error-logs-empty { margin: 22px 10px 12px; color: var(--muted); font-size: 12px; }
+    .error-logs-empty.error { color: #b64b5f; }
     table { width: 100%; margin-top: 15px; border-collapse: collapse; text-align: left; white-space: nowrap; }
     th { padding: 0 9px 10px; color: #a0aabc; font-size: 8px; font-weight: 700; letter-spacing: .55px; text-transform: uppercase; }
     td { padding: 11px 9px; border-top: 1px solid rgba(224, 229, 239, .72); color: #79859b; font-size: 9px; }

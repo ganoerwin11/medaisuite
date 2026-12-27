@@ -176,6 +176,20 @@ test("login rate limiter blocks repeated attempts and supplies Retry-After", () 
   assert.deepEqual(statuses, [429]);
 });
 
+test("error logs require admin authentication", async () => {
+  await withServer(async (port) => {
+    const anonymous = await fetch(`http://127.0.0.1:${port}/api/error-logs`);
+    assert.equal(anonymous.status, 401);
+
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/error-logs`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.status, 200);
+    assert.ok(Array.isArray(await response.json()));
+  });
+});
+
 test("twilio status endpoint is present and responds with configuration info", async () => {
   await withServer(async (port) => {
     const token = await login(port);

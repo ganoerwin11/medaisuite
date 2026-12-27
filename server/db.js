@@ -464,6 +464,21 @@ export const ApiLog = sequelize.define(
   { tableName: "api_logs" },
 );
 
+export const ErrorLog = sequelize.define(
+  "ErrorLog",
+  {
+    source: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "application" },
+    level: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "error" },
+    message: { type: DataTypes.TEXT, allowNull: false },
+    method: { type: DataTypes.STRING(12), allowNull: true },
+    path: { type: DataTypes.STRING(255), allowNull: true },
+    statusCode: { type: DataTypes.INTEGER, allowNull: true },
+    stack: { type: DataTypes.TEXT, allowNull: true },
+    metadata: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
+  },
+  { tableName: "error_logs" },
+);
+
 export const SecurityLog = sequelize.define(
   "SecurityLog",
   {

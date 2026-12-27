@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   CalendarDays,
   Check,
@@ -171,6 +172,8 @@ function Dashboard() {
   const [calls, setCalls] = useState([]);
   const [callsLoadError, setCallsLoadError] = useState("");
   const [dashboardDataError, setDashboardDataError] = useState("");
+  const [errorLogs, setErrorLogs] = useState([]);
+  const [errorLogsLoadError, setErrorLogsLoadError] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
 
@@ -260,7 +263,11 @@ function Dashboard() {
   const navItems = useMemo(
     () =>
       user?.role === "admin"
-        ? [...navigation, { label: "User Management", icon: UsersRound, view: "users" }]
+        ? [
+            ...navigation,
+            { label: "User Management", icon: UsersRound, view: "users" },
+            { label: "Error Logs", icon: AlertTriangle, view: "error-logs" },
+          ]
         : navigation,
     [user],
   );
@@ -321,6 +328,22 @@ function Dashboard() {
 
     loadSavedQuestions();
   }, []);
+
+  useEffect(() => {
+    if (view !== "error-logs" || user?.role !== "admin") return;
+    async function loadErrorLogs() {
+      try {
+        const response = await apiFetch("/api/error-logs");
+        if (!response.ok) throw new Error("Could not load error logs.");
+        const logs = await response.json();
+        setErrorLogs(Array.isArray(logs) ? logs : []);
+        setErrorLogsLoadError("");
+      } catch (error) {
+        setErrorLogsLoadError(error.message || "Could not load error logs.");
+      }
+    }
+    loadErrorLogs();
+  }, [view, user?.role, apiFetch]);
 
   useEffect(() => {
     async function loadReceptionistSettings() {
@@ -710,6 +733,22 @@ function Dashboard() {
           />
         ) : view === "users" ? (
           <UserManagement onToast={setToast} />
+        ) : view === "error-logs" ? (
+          <ErrorLogs
+            logs={errorLogs}
+            loadError={errorLogsLoadError}
+            onRefresh={async () => {
+              try {
+                const response = await apiFetch("/api/error-logs");
+                if (!response.ok) throw new Error("Could not refresh error logs.");
+                const logs = await response.json();
+                setErrorLogs(Array.isArray(logs) ? logs : []);
+                setErrorLogsLoadError("");
+              } catch (error) {
+                setErrorLogsLoadError(error.message || "Could not refresh error logs.");
+              }
+            }}
+          />
         ) : view === "setup" ? (
           <QuestionSetup
             questions={customQuestions}
@@ -735,6 +774,58 @@ function Dashboard() {
           {toast}
         </div>
       )}
+    </div>
+  );
+}
+
+function ErrorLogs({ logs, loadError, onRefresh }) {
+  return (
+    <div className="content error-logs-content">
+      <section className="panel table-panel error-logs-panel">
+        <div className="panel-head">
+          <div>
+            <h2 className="panel-title">Application error logs</h2>
+            <p className="panel-subtitle">HTTP and application failures, newest first</p>
+          </div>
+          <button className="subtle-button" type="button" onClick={onRefresh}>
+            Refresh
+          </button>
+        </div>
+        {loadError ? (
+          <p className="error-logs-empty error" role="alert">{loadError}</p>
+        ) : logs.length === 0 ? (
+          <p className="error-logs-empty">No application errors have been recorded.</p>
+        ) : (
+          <div className="table-scroll">
+            <table className="error-logs-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Level</th>
+                  <th>Request</th>
+                  <th>Status</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map((log, index) => (
+                  <tr key={log.id || `${log.createdAt || log.created_at || index}-${index}`}>
+                    <td>
+                      {log.createdAt || log.created_at
+                        ? new Date(log.createdAt || log.created_at).toLocaleString()
+                        : "Recently"}
+                    </td>
+                    <td><span className="error-level">{log.level || "error"}</span></td>
+                    <td>{[log.method, log.path].filter(Boolean).join(" ") || log.source || "-"}</td>
+                    <td>{log.statusCode || "-"}</td>
+                    <td className="error-message">{log.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

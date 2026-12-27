@@ -15,6 +15,7 @@ import {
   CallTranscript,
   Clinic,
   Conversation,
+  ErrorLog,
   Message,
   Order,
   Provider,
@@ -73,6 +74,18 @@ const twilioClient =
 const openaiClient = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   : null;
+const inMemoryErrorLogs = [];
+
+async function persistErrorLog(entry) {
+  inMemoryErrorLogs.unshift(entry);
+  if (inMemoryErrorLogs.length > 200) inMemoryErrorLogs.pop();
+  if (!pgReady) return;
+  try {
+    await ErrorLog.create(entry);
+  } catch (error) {
+    console.warn("Could not persist application error log:", error.message);
+  }
+}
 
 function configuredAssistantLanguage(configuration) {
   return String(configuration?.language || "en").trim().toLowerCase();
@@ -421,6 +434,23 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cors({ origin: true, credentials: false }));
 
+app.use((req, res, next) => {
+  res.once("finish", () => {
+    if (res.statusCode < 500) return;
+    const message = res.statusMessage || `HTTP ${res.statusCode}`;
+    persistErrorLog({
+      source: "http",
+      level: "error",
+      message,
+      method: req.method,
+      path: req.originalUrl?.split("?")[0] || req.url,
+      statusCode: res.statusCode,
+      metadata: { ipAddress: req.ip || null },
+    }).catch(() => {});
+  });
+  next();
+});
+
 function serializeAssistant(assistant) {
   const plain =
     typeof assistant?.get === "function"
@@ -522,6 +552,23 @@ function validateAssistantConfiguration(configuration) {
     throw Object.assign(new Error("Unsupported assistant language."), { status: 400 });
   }
 }
+
+app.get("/api/error-logs", requireAuth, requireRole("admin"), async (_req, res) => {
+  try {
+    const logs = pgReady
+      ? await ErrorLog.findAll({ order: [["createdAt", "DESC"]], limit: 200 })
+      : inMemoryErrorLogs;
+    res.json(logs);
+  } catch (error) {
+    await persistErrorLog({
+      source: "application",
+      level: "error",
+      message: error.message || "Could not load error logs.",
+      statusCode: 500,
+    });
+    res.status(500).json({ message: "Could not load error logs." });
+  }
+});
 
 app.get("/api/assistants", requireAuth, requireRole("admin"), async (_req, res) => {
   if (!requireDatabase(res)) return;
@@ -2392,6 +2439,20 @@ app.get("/api/voice/calls/:callId/transcript", requireAuth, requireRole(...STAFF
   }
 
   res.json(call);
+});
+
+app.use(async (error, req, res, _next) => {
+  await persistErrorLog({
+    source: "application",
+    level: "error",
+    message: error?.message || "Unexpected application error.",
+    method: req.method,
+    path: req.originalUrl?.split("?")[0] || req.url,
+    statusCode: Number(error?.status) >= 400 && Number(error?.status) < 600 ? Number(error.status) : 500,
+    stack: error?.stack ? String(error.stack).slice(0, 8000) : null,
+  });
+  res.status(Number(error?.status) >= 400 && Number(error?.status) < 600 ? Number(error.status) : 500)
+    .json({ message: error?.publicMessage || "An unexpected error occurred." });
 });
 
 // Serves the built React app in production; nginx/the reverse proxy forwards all
