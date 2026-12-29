@@ -1019,14 +1019,50 @@ app.post("/api/public/widgets/:widgetId/messages", async (req, res) => {
   try {
     providerResponse = await openaiClient.responses.create({
       model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
-      instructions: instructions || "You are a helpful AI assistant.",
+      instructions: [
+        instructions || "You are a helpful AI assistant.",
+        ...(fromVoice ? [voiceAppointmentInstructions()] : []),
+      ].join("\n\n"),
       input: content,
+      ...(fromVoice ? { tools: APPOINTMENT_TOOLS } : {}),
       max_output_tokens: Math.min(Math.max(Number(configuration?.maxTokens || 1000), 1), 4096),
       temperature: Math.min(Math.max(Number(configuration?.temperature || 0.7), 0), 2),
       ...(previousResponse?.providerResponseId
         ? { previous_response_id: previousResponse.providerResponseId }
         : {}),
     });
+    if (fromVoice) {
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+        const toolCalls = (providerResponse.output || []).filter(
+          (item) => item.type === "function_call",
+        );
+        if (!toolCalls.length) break;
+        const outputs = [];
+        for (const call of toolCalls) {
+          const result = await runAppointmentTool(call.name, call.arguments, {});
+          outputs.push({
+            type: "function_call_output",
+            call_id: call.call_id,
+            output: JSON.stringify(result),
+          });
+        }
+        providerResponse = await openaiClient.responses.create({
+          model: configuration?.model || process.env.OPENAI_MODEL || "gpt-4o-mini",
+          instructions: [
+            instructions || "You are a helpful AI assistant.",
+            voiceAppointmentInstructions(),
+          ].join("\n\n"),
+          tools: APPOINTMENT_TOOLS,
+          max_output_tokens: Math.min(
+            Math.max(Number(configuration?.maxTokens || 1000), 1),
+            4096,
+          ),
+          temperature: Math.min(Math.max(Number(configuration?.temperature || 0.7), 0), 2),
+          previous_response_id: providerResponse.id,
+          input: outputs,
+        });
+      }
+    }
   } catch (error) {
     await ApiLog.create({ provider: "openai", endpoint: "responses.create", statusCode: 502, latencyMs: Date.now() - started, error: error.message });
     await SecurityLog.create({ eventType: "openai_request_failed", severity: "error", origin, details: { widgetId: widget.id } });
@@ -1225,6 +1261,16 @@ function buildConversationTwiml(prompt, { baseUrl, retry, language = "en-US" }) 
 }
 
 const MAX_TOOL_ROUNDS = 3;
+export function voiceAppointmentInstructions() {
+  return [
+    "When a caller asks to schedule an appointment, use the appointment tools; do not claim a request is booked unless the booking tool succeeds.",
+    "Ask for any missing details: clinic, appointment date, patient name, contact phone number, and visit reason. If multiple clinics are available, ask which clinic.",
+    "Check the clinic's real availability before offering a time. Times returned by the calendar are in that clinic's local timezone.",
+    "After the caller chooses an available time, read back the clinic, date, local time, patient name, phone number, and visit reason, then ask for explicit confirmation. Call book_appointment only after the caller clearly confirms those details.",
+    "The calendar entry is a pending appointment request awaiting doctor approval. Tell the caller it is awaiting confirmation, not that it is fully confirmed.",
+  ].join(" ");
+}
+
 const APPOINTMENT_TOOLS = [
   {
     type: "function",
@@ -1262,8 +1308,21 @@ const APPOINTMENT_TOOLS = [
           type: ["string", "null"],
           description: "Reason for the visit, or null if the caller did not give one.",
         },
+        callerConfirmed: {
+          type: "boolean",
+          description:
+            "True only after the caller explicitly confirms the read-back of the appointment details.",
+        },
       },
-      required: ["clinicName", "date", "time", "patientName", "contactPhone", "visitType"],
+      required: [
+        "clinicName",
+        "date",
+        "time",
+        "patientName",
+        "contactPhone",
+        "visitType",
+        "callerConfirmed",
+      ],
       additionalProperties: false,
     },
     strict: true,
@@ -1291,6 +1350,13 @@ async function runAppointmentTool(name, rawArguments, session) {
     return { error: "Could not read the tool arguments." };
   }
 
+  if (name === "book_appointment" && args.callerConfirmed !== true) {
+    return {
+      booked: false,
+      error: "The caller must explicitly confirm the appointment details before booking.",
+    };
+  }
+
   if (!pgReady) {
     return { error: "The appointment calendar is not available right now." };
   }
@@ -1308,11 +1374,18 @@ async function runAppointmentTool(name, rawArguments, session) {
     try {
       const result = await listAvailableSlots(clinic.id, args.date);
       return result.availableTimes.length
-        ? { available: true, clinic: result.clinic.name, date: result.date, availableTimes: result.availableTimes }
+        ? {
+            available: true,
+            clinic: result.clinic.name,
+            date: result.date,
+            timezone: result.clinic.timezone,
+            availableTimes: result.availableTimes,
+          }
         : {
             available: false,
             clinic: result.clinic.name,
             date: result.date,
+            timezone: result.clinic.timezone,
             reason: result.reason || "No open times that day.",
           };
     } catch (error) {
@@ -1337,6 +1410,7 @@ async function runAppointmentTool(name, rawArguments, session) {
         clinic: clinic.name,
         date: args.date,
         time: args.time,
+        timezone: clinic.timezone,
         status: appointment.status,
       };
     } catch (error) {
@@ -1828,7 +1902,10 @@ app.post("/api/voice/twilio/converse", async (req, res) => {
   }
 
   let reply;
-  const instructions = await readReceptionistInstructions();
+  const instructions = [
+    await readReceptionistInstructions(),
+    voiceAppointmentInstructions(),
+  ].filter(Boolean).join("\n\n");
   try {
     let response = await openaiClient.responses.create({
       model: process.env.OPENAI_MODEL || "gpt-4o-mini",

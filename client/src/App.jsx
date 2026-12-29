@@ -6,7 +6,6 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
-  Download,
   Bot,
   LayoutDashboard,
   LogOut,
@@ -587,33 +586,6 @@ function Dashboard() {
     }
   }
 
-  function exportOrders() {
-    const rows = [
-      ["Order", "Customer", "Date", "Amount", "Status"],
-      ...filteredOrders.map((order) => [
-        order.id,
-        order.name,
-        order.date,
-        order.amount,
-        order.status,
-      ]),
-    ];
-    const csv = rows
-      .map((row) =>
-        row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(","),
-      )
-      .join("\r\n");
-    const url = URL.createObjectURL(
-      new Blob([csv], { type: "text/csv;charset=utf-8" }),
-    );
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "medai-recent-orders.csv";
-    anchor.click();
-    URL.revokeObjectURL(url);
-    setToast("Your orders CSV has been exported.");
-  }
-
   const receptionistPage = (
     <Receptionist
       providerAdapter={telephonyAdapter}
@@ -728,8 +700,6 @@ function Dashboard() {
             orders={filteredOrders}
             calls={calls}
             dataError={dashboardDataError}
-            onExport={exportOrders}
-            onToast={setToast}
           />
         ) : view === "users" ? (
           <UserManagement onToast={setToast} />
@@ -1017,7 +987,7 @@ function formatActivityDate(value) {
     : "Saved record";
 }
 
-function Overview({ period, onPeriodChange, orders, calls, dataError, onExport, onToast }) {
+function Overview({ period, onPeriodChange, orders, calls, dataError }) {
   const paidOrders = orders.filter(
     (order) => String(order.status).toLowerCase() === "paid",
   );
@@ -1248,61 +1218,6 @@ function Overview({ period, onPeriodChange, orders, calls, dataError, onExport, 
         </article>
       </section>
       <section className="lower-grid">
-        <article className="panel glass table-panel" id="orders">
-          <div className="panel-head">
-            <div>
-              <h2 className="panel-title">Recent orders</h2>
-              <p className="panel-subtitle">Latest orders saved in the database</p>
-            </div>
-            <div className="table-head-actions">
-              <button className="subtle-button" onClick={onExport}>
-                <Download /> Export
-              </button>
-              <button
-                className="subtle-button"
-                onClick={() => onToast("You're viewing the latest saved orders.")}
-              >
-                View all
-              </button>
-            </div>
-          </div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Order</th>
-                  <th>Customer</th>
-                  <th>Date</th>
-                  <th>Amount</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.slice(0, 5).map((order) => (
-                  <tr key={order.id}>
-                    <td>{order.id}</td>
-                    <td>
-                      <span className="customer">
-                        <span className="customer-avatar">
-                          {order.initials}
-                        </span>
-                        {order.name}
-                      </span>
-                    </td>
-                    <td>{order.date}</td>
-                    <td>{order.amount}</td>
-                    <td>
-                      <Status status={order.status} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {orders.length === 0 && (
-              <p className="empty-state">No saved orders found.</p>
-            )}
-          </div>
-        </article>
         <article className="panel glass">
           <div className="panel-head">
             <div>

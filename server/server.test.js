@@ -26,6 +26,7 @@ const {
   runAppointmentTool,
   twilioSpeechLanguage,
   validateTimeRange,
+  voiceAppointmentInstructions,
 } = await import("./server.js");
 const { localDateTimeToISO } = await import("./clinicAvailability.js");
 
@@ -357,6 +358,22 @@ test("appointment tools report when no calendar database is connected", async ()
 test("appointment tools reject malformed arguments instead of throwing", async () => {
   const result = await runAppointmentTool("book_appointment", "{not valid json");
   assert.match(result.error, /could not read the tool arguments/i);
+});
+
+test("appointment booking requires explicit caller confirmation", async () => {
+  const result = await runAppointmentTool(
+    "book_appointment",
+    JSON.stringify({ callerConfirmed: false }),
+  );
+  assert.equal(result.booked, false);
+  assert.match(result.error, /caller must explicitly confirm/i);
+});
+
+test("voice appointment instructions require availability checks and pending approval disclosure", () => {
+  const instructions = voiceAppointmentInstructions();
+  assert.match(instructions, /check the clinic's real availability/i);
+  assert.match(instructions, /explicit confirmation/i);
+  assert.match(instructions, /pending appointment request awaiting doctor approval/i);
 });
 
 test("voice introduction uses the configured assistant name and transcription disclosure", async () => {

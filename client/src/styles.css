@@ -310,7 +310,7 @@
     .legend-item { display: grid; grid-template-columns: 7px auto; align-items: center; gap: 7px; color: #8e99ad; font-size: 9px; }
     .legend-item strong { display: block; margin-top: 3px; color: #35425b; font-size: 11px; }
     .legend-dot { width: 7px; height: 7px; border-radius: 50%; }
-    .lower-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(260px, 1fr); gap: 17px; }
+    .lower-grid { display: grid; grid-template-columns: 1fr; gap: 17px; }
     .table-panel { padding: 19px 20px 8px; }
     .table-head-actions { display: flex; align-items: center; gap: 8px; }
     .subtle-button { padding: 7px 9px; border: 1px solid #e8ebf2; border-radius: 8px; background: rgba(255, 255, 255, .65); color: #79859b; font-size: 9px; font-weight: 600; cursor: pointer; }
