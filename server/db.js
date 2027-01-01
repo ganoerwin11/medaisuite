@@ -702,8 +702,7 @@ export async function connectAndSync() {
     );
   }
   await sequelize.query(`
-    CREATE SEQUENCE IF NOT EXISTS "receptionist_settings_id_seq"
-      OWNED BY "receptionist_settings"."id";
+    CREATE SEQUENCE IF NOT EXISTS "receptionist_settings_id_seq";
     ALTER TABLE "receptionist_settings"
       ALTER COLUMN "id" SET DEFAULT nextval('receptionist_settings_id_seq');
   `);
