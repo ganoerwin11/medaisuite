@@ -153,6 +153,16 @@ export function UserManagement({ onToast }) {
             <h2 className="panel-title">Staff accounts</h2>
             <p className="panel-subtitle">
               Manage who can sign in to the clinic dashboard and what they can access
+              {currentUser?.workspacesEnabled && currentUser.workspace && (
+                <>
+                  {" · "}
+                  Workspace: {currentUser.workspace.name}
+                  {" · "}
+                  <a href={`/book?workspace=${encodeURIComponent(currentUser.workspace.slug)}`} target="_blank" rel="noreferrer">
+                    Public booking link
+                  </a>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -185,7 +195,7 @@ export function UserManagement({ onToast }) {
                       aria-label={`Role for ${row.fullName}`}
                       value={row.role}
                       onChange={(event) => updateUser(row.id, { role: event.target.value })}
-                      disabled={row.id === currentUser?.id}
+                      disabled={row.id === currentUser?.id || row.isWorkspaceOwner}
                     >
                       {ROLES.map((role) => (
                         <option key={role} value={role}>
@@ -221,7 +231,7 @@ export function UserManagement({ onToast }) {
                       type="button"
                       className="text-button"
                       onClick={() => updateUser(row.id, { active: !row.active })}
-                      disabled={row.id === currentUser?.id}
+                      disabled={row.id === currentUser?.id || row.isWorkspaceOwner}
                     >
                       {row.active ? "Disable" : "Enable"}
                     </button>
@@ -229,7 +239,7 @@ export function UserManagement({ onToast }) {
                       type="button"
                       className="text-button remove-button"
                       onClick={() => deleteUser(row)}
-                      disabled={row.id === currentUser?.id}
+                      disabled={row.id === currentUser?.id || row.isWorkspaceOwner}
                     >
                       Delete
                     </button>

@@ -8,7 +8,13 @@ import {
 import { formatTime, toDateKey } from "./calendarDate.js";
 import "./availability-calendar.css";
 
-export function PublicBookingPage({ submitBooking = submitPublicBooking, embedded = false }) {
+export function PublicBookingPage({
+  submitBooking = submitPublicBooking,
+  embedded = false,
+  workspaceSlug: suppliedWorkspaceSlug,
+}) {
+  const workspaceSlug =
+    suppliedWorkspaceSlug ?? new URLSearchParams(window.location.search).get("workspace") ?? "";
   const Wrapper = embedded ? "div" : "main";
   const [clinics, setClinics] = useState([]);
   const [clinicId, setClinicId] = useState("");
@@ -27,20 +33,20 @@ export function PublicBookingPage({ submitBooking = submitPublicBooking, embedde
   const clinic = clinics.find((item) => String(item.id) === String(clinicId)) || null;
 
   useEffect(() => {
-    fetchPublicClinics()
+    fetchPublicClinics(workspaceSlug)
       .then((items) => {
         setClinics(items);
         setClinicId(items[0] ? String(items[0].id) : "");
       })
       .catch((error) => setLoadError(error.message));
-  }, []);
+  }, [workspaceSlug]);
 
   useEffect(() => {
     if (!clinicId) return undefined;
     let active = true;
     setProviders([]);
     setProviderId("");
-    fetchPublicProviders(clinicId)
+    fetchPublicProviders(clinicId, workspaceSlug)
       .then((items) => {
         if (!active) return;
         setProviders(items);
@@ -52,7 +58,7 @@ export function PublicBookingPage({ submitBooking = submitPublicBooking, embedde
     return () => {
       active = false;
     };
-  }, [clinicId]);
+  }, [clinicId, workspaceSlug]);
 
   useEffect(() => {
     setSelectedSlot(null);
@@ -63,7 +69,7 @@ export function PublicBookingPage({ submitBooking = submitPublicBooking, embedde
     let active = true;
     setSlotsLoading(true);
     setLoadError("");
-    fetchPublicAvailability(clinicId, providerId, date)
+    fetchPublicAvailability(clinicId, providerId, date, workspaceSlug)
       .then((data) => {
         if (!active) return;
         setSlots((data.days || []).flatMap((day) => day.slots).filter((slot) => slot.status === "available"));
@@ -79,7 +85,7 @@ export function PublicBookingPage({ submitBooking = submitPublicBooking, embedde
     return () => {
       active = false;
     };
-  }, [clinicId, providerId, date, refreshTick]);
+  }, [clinicId, providerId, date, refreshTick, workspaceSlug]);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -96,7 +102,7 @@ export function PublicBookingPage({ submitBooking = submitPublicBooking, embedde
         contactPhone: form.get("contactPhone"),
         visitType: form.get("visitType"),
         notes: form.get("notes"),
-      });
+      }, workspaceSlug);
       setConfirmation(body.message);
       formElement.reset();
       setSelectedSlot(null);

@@ -93,7 +93,17 @@ export function AuthProvider({ children }) {
     );
   }
 
-  const value = { user, status, login, loginWithGoogle, logout, apiFetch };
+  async function registerWorkspace(workspaceName, fullName, email, password) {
+    return completeSignIn(
+      await fetch("/api/workspaces/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceName, fullName, email, password }),
+      }),
+    );
+  }
+
+  const value = { user, status, login, loginWithGoogle, registerWorkspace, logout, apiFetch };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

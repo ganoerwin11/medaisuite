@@ -854,7 +854,12 @@ function Sidebar({ activeNav, mobileMenuOpen, onNavigate, onClose, navigation, u
         </div>
         <div>
           <div className="profile-name">{user?.fullName || "Signed in"}</div>
-          <div className="profile-role">{user?.role === "admin" ? "Workspace admin" : "Clinic staff"}</div>
+          <div className="profile-role">
+            {user?.isWorkspaceOwner ? "Workspace owner" : user?.role === "admin" ? "Workspace admin" : "Clinic staff"}
+          </div>
+          {user?.workspacesEnabled && user.workspace?.name && (
+            <div className="profile-role">{user.workspace.name}</div>
+          )}
         </div>
         <button className="profile-more" aria-label="Log out" onClick={onLogout}>
           <LogOut />

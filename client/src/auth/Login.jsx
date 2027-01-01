@@ -20,13 +20,24 @@ function loadGoogleScript() {
 }
 
 export function Login() {
-  const { login, loginWithGoogle } = useAuth();
+  const { login, loginWithGoogle, registerWorkspace } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [workspacesEnabled, setWorkspacesEnabled] = useState(false);
+  const [registering, setRegistering] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [googleClientId, setGoogleClientId] = useState(null);
   const googleButtonRef = useRef(null);
+
+  useEffect(() => {
+    fetch("/api/auth/config")
+      .then((response) => response.json())
+      .then((body) => setWorkspacesEnabled(body.workspacesEnabled === true))
+      .catch(() => setWorkspacesEnabled(false));
+  }, []);
 
   useEffect(() => {
     fetch("/api/auth/google-config")
@@ -36,7 +47,7 @@ export function Login() {
   }, []);
 
   useEffect(() => {
-    if (!googleClientId) return undefined;
+    if (!googleClientId || registering) return undefined;
     let cancelled = false;
     loadGoogleScript()
       .then(() => {
@@ -68,14 +79,18 @@ export function Login() {
     return () => {
       cancelled = true;
     };
-  }, [googleClientId, loginWithGoogle]);
+  }, [googleClientId, loginWithGoogle, registering]);
 
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
+      if (registering) {
+        await registerWorkspace(workspaceName.trim(), fullName.trim(), email.trim(), password);
+      } else {
+        await login(email.trim(), password);
+      }
     } catch (submitError) {
       setError(submitError.message || "Could not sign in.");
     } finally {
@@ -90,12 +105,41 @@ export function Login() {
           <Activity />
         </span>
         <h1>MedAI Suite</h1>
-        <p className="login-subtitle">Sign in to the clinic staff dashboard</p>
+        <p className="login-subtitle">
+          {registering ? "Create a workspace and its administrator account" : "Sign in to the clinic staff dashboard"}
+        </p>
 
-        {googleClientId && (
+        {!registering && googleClientId && (
           <>
             <div ref={googleButtonRef} className="login-google" />
             <div className="login-divider">or sign in with email</div>
+          </>
+        )}
+
+        {registering && (
+          <>
+            <label>
+              <span>Workspace name</span>
+              <input
+                type="text"
+                autoComplete="organization"
+                value={workspaceName}
+                onChange={(event) => setWorkspaceName(event.target.value)}
+                maxLength={120}
+                required
+              />
+            </label>
+            <label>
+              <span>Your name</span>
+              <input
+                type="text"
+                autoComplete="name"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                maxLength={120}
+                required
+              />
+            </label>
           </>
         )}
 
@@ -113,9 +157,10 @@ export function Login() {
           <span>Password</span>
           <input
             type="password"
-            autoComplete="current-password"
+            autoComplete={registering ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
+            minLength={registering ? 8 : undefined}
             required
           />
         </label>
@@ -127,12 +172,29 @@ export function Login() {
         )}
 
         <button type="submit" className="primary-button" disabled={submitting}>
-          {submitting ? "Signing in…" : "Sign in"}
+          {submitting ? (registering ? "Creating workspace…" : "Signing in…") : (registering ? "Create workspace" : "Sign in")}
         </button>
+
+        {workspacesEnabled && (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              setRegistering((current) => !current);
+              setError("");
+            }}
+          >
+            {registering ? "Already have an account? Sign in" : "Create a workspace"}
+          </button>
+        )}
 
         <div className="login-note">
           <ShieldCheck />
-          <span>Access is limited to authorized clinic staff.</span>
+          <span>
+            {registering
+              ? "You will be the workspace administrator and can add members after signing in."
+              : "Access is limited to authorized clinic staff."}
+          </span>
         </div>
       </form>
     </div>

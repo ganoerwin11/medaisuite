@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { User } from "./db.js";
+import { User, Workspace, runWithWorkspace } from "./db.js";
 
 const SALT_ROUNDS = 10;
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "8h";
@@ -78,7 +78,12 @@ export async function verifyPassword(password, hash) {
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: String(user.id), email: user.email, role: user.role },
+    {
+      sub: String(user.id),
+      email: user.email,
+      role: user.role,
+      workspaceId: user.workspaceId ?? null,
+    },
     getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN },
   );
@@ -173,7 +178,19 @@ export function createAuthMiddleware(isDatabaseReady) {
       if (!user || !user.active) {
         return res.status(401).json({ message: "Invalid or expired session." });
       }
+      if (isDatabaseReady()) {
+        const workspace = user.workspaceId
+          ? await Workspace.findByPk(user.workspaceId)
+          : null;
+        if (!workspace || !workspace.active) {
+          return res.status(401).json({ message: "Invalid or expired session." });
+        }
+        req.workspaceId = workspace.id;
+      }
       req.user = user;
+      if (req.workspaceId != null) {
+        return runWithWorkspace(req.workspaceId, next);
+      }
       next();
     } catch (error) {
       return res.status(503).json({ message: "Authentication service temporarily unavailable." });

@@ -65,21 +65,28 @@ async function publicJson(path, options) {
   return responseJson(await fetch(`/api/public${path}`, options));
 }
 
-export async function fetchPublicClinics() {
-  return publicJson("/clinics");
+function workspaceQuery(workspaceSlug) {
+  return workspaceSlug
+    ? `?${new URLSearchParams({ workspace: workspaceSlug })}`
+    : "";
 }
 
-export async function fetchPublicProviders(clinicId) {
-  return publicJson(`/clinics/${encodeURIComponent(clinicId)}/providers`);
+export async function fetchPublicClinics(workspaceSlug) {
+  return publicJson(`/clinics${workspaceQuery(workspaceSlug)}`);
 }
 
-export async function fetchPublicAvailability(clinicId, providerId, date) {
+export async function fetchPublicProviders(clinicId, workspaceSlug) {
+  return publicJson(`/clinics/${encodeURIComponent(clinicId)}/providers${workspaceQuery(workspaceSlug)}`);
+}
+
+export async function fetchPublicAvailability(clinicId, providerId, date, workspaceSlug) {
   const query = new URLSearchParams({ providerId, date });
+  if (workspaceSlug) query.set("workspace", workspaceSlug);
   return publicJson(`/clinics/${encodeURIComponent(clinicId)}/availability?${query}`);
 }
 
-export async function submitPublicBooking(clinicId, payload) {
-  return publicJson(`/clinics/${encodeURIComponent(clinicId)}/appointments`, {
+export async function submitPublicBooking(clinicId, payload, workspaceSlug) {
+  return publicJson(`/clinics/${encodeURIComponent(clinicId)}/appointments${workspaceQuery(workspaceSlug)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

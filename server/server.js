@@ -26,8 +26,13 @@ import {
   VoiceSession,
   Widget,
   WidgetDomain,
+  Workspace,
+  WORKSPACES_ENABLED,
+  DEFAULT_WORKSPACE_SLUG,
   Op,
   connectAndSync,
+  getWorkspaceId,
+  runWithWorkspace,
   sequelize,
 } from "./db.js";
 import {
@@ -49,6 +54,7 @@ import {
   verifyPassword,
 } from "./auth.js";
 import {
+  createRateLimiter,
   bookAppointmentSlot,
   listAvailableSlots,
   localDateTimeToISO,
@@ -76,12 +82,15 @@ const openaiClient = process.env.OPENAI_API_KEY
   : null;
 const inMemoryErrorLogs = [];
 
-async function persistErrorLog(entry) {
+async function persistErrorLog(entry, workspaceId = null) {
   inMemoryErrorLogs.unshift(entry);
   if (inMemoryErrorLogs.length > 200) inMemoryErrorLogs.pop();
   if (!pgReady) return;
   try {
-    await ErrorLog.create(entry);
+    const logWorkspaceId =
+      workspaceId ?? (await Workspace.findOne({ where: { slug: DEFAULT_WORKSPACE_SLUG } }))?.id;
+    if (logWorkspaceId == null) throw new Error("No workspace is available for the error log.");
+    await runWithWorkspace(logWorkspaceId, () => ErrorLog.create(entry));
   } catch (error) {
     console.warn("Could not persist application error log:", error.message);
   }
@@ -331,6 +340,10 @@ const loginRateLimiter = createLoginRateLimiter({
     ? Number(process.env.LOGIN_RATE_LIMIT_MAX)
     : 10,
 });
+const workspaceRegistrationLimiter = createRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+});
 
 const defaultClinics = ["Sample Clinic", "Satellite Clinic"];
 const defaultSettings = {
@@ -385,37 +398,51 @@ async function initializeDatabase() {
   try {
     await connectAndSync();
 
-    if ((await Order.count()) === 0) {
-      await Order.bulkCreate(fallbackOrders);
-    }
-    if ((await Call.count()) === 0) {
-      await Call.bulkCreate(
-        fallbackCalls.map(({ lines, summary, ...call }) => call),
-      );
-      await CallTranscript.bulkCreate(
-        fallbackCalls.map((call) => ({ callId: call.id, entries: call.lines })),
-      );
-      await AiSummary.bulkCreate(
-        fallbackCalls.map((call) => ({
-          callId: call.id,
-          summary: call.summary,
-          generatedBy: "seed",
-          generatedAt: new Date(),
-        })),
-      );
-    }
-    const [receptionistSetting] = await ReceptionistSetting.findOrCreate({
-      where: { id: 1 },
-      defaults: { clinics: defaultClinics },
-    });
-    for (const clinicName of receptionistSetting.clinics || []) {
-      const name = String(clinicName || "").trim();
-      if (name) {
-        await Clinic.findOrCreate({ where: { name }, defaults: { name } });
+    const workspace = await Workspace.findOne({ where: { slug: DEFAULT_WORKSPACE_SLUG } });
+    if (!workspace) throw new Error("The default workspace could not be initialized.");
+
+    await runWithWorkspace(workspace.id, async () => {
+      if ((await Order.count()) === 0) {
+        await Order.bulkCreate(fallbackOrders);
       }
-    }
-    receptionistQuestions = await readQuestions();
-    await ensureDefaultAdmin();
+      if ((await Call.count()) === 0) {
+        await Call.bulkCreate(
+          fallbackCalls.map(({ lines, summary, ...call }) => call),
+        );
+        await CallTranscript.bulkCreate(
+          fallbackCalls.map((call) => ({ callId: call.id, entries: call.lines })),
+        );
+        await AiSummary.bulkCreate(
+          fallbackCalls.map((call) => ({
+            callId: call.id,
+            summary: call.summary,
+            generatedBy: "seed",
+            generatedAt: new Date(),
+          })),
+        );
+      }
+      const [receptionistSetting] = await ReceptionistSetting.findOrCreate({
+        where: { workspaceId: workspace.id },
+        defaults: { clinics: defaultClinics },
+      });
+      for (const clinicName of receptionistSetting.clinics || []) {
+        const name = String(clinicName || "").trim();
+        if (name) {
+          await Clinic.findOrCreate({ where: { name }, defaults: { name } });
+        }
+      }
+      receptionistQuestions = await readQuestions();
+      let admin = await ensureDefaultAdmin();
+      if (!admin) {
+        admin = await User.findOne({
+          where: { role: "admin" },
+          order: [["createdAt", "ASC"]],
+        });
+      }
+      if (admin && !workspace.ownerUserId) {
+        await workspace.update({ ownerUserId: admin.id });
+      }
+    });
 
     pgReady = true;
     console.log(`PostgreSQL connection ready for database: ${DB_NAME}`);
@@ -434,19 +461,33 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cors({ origin: true, credentials: false }));
 
+app.param("widgetId", (req, res, next, publicId) => {
+  if (!pgReady) return next();
+  Widget.findOne({ where: { publicId } })
+    .then((widget) => {
+      if (!widget) return next();
+      req.workspaceId = widget.workspaceId;
+      return runWithWorkspace(widget.workspaceId, next);
+    })
+    .catch(next);
+});
+
 app.use((req, res, next) => {
   res.once("finish", () => {
     if (res.statusCode < 500) return;
     const message = res.statusMessage || `HTTP ${res.statusCode}`;
-    persistErrorLog({
-      source: "http",
-      level: "error",
-      message,
-      method: req.method,
-      path: req.originalUrl?.split("?")[0] || req.url,
-      statusCode: res.statusCode,
-      metadata: { ipAddress: req.ip || null },
-    }).catch(() => {});
+    persistErrorLog(
+      {
+        source: "http",
+        level: "error",
+        message,
+        method: req.method,
+        path: req.originalUrl?.split("?")[0] || req.url,
+        statusCode: res.statusCode,
+        metadata: { ipAddress: req.ip || null },
+      },
+      req.workspaceId,
+    ).catch(() => {});
   });
   next();
 });
@@ -553,7 +594,7 @@ function validateAssistantConfiguration(configuration) {
   }
 }
 
-app.get("/api/error-logs", requireAuth, requireRole("admin"), async (_req, res) => {
+app.get("/api/error-logs", requireAuth, requireRole("admin"), async (req, res) => {
   try {
     const logs = pgReady
       ? await ErrorLog.findAll({ order: [["createdAt", "DESC"]], limit: 200 })
@@ -565,7 +606,7 @@ app.get("/api/error-logs", requireAuth, requireRole("admin"), async (_req, res) 
       level: "error",
       message: error.message || "Could not load error logs.",
       statusCode: 500,
-    });
+    }, req.workspaceId);
     res.status(500).json({ message: "Could not load error logs." });
   }
 });
@@ -1428,6 +1469,41 @@ function buildClosingTwiml(message) {
   return response.toString();
 }
 
+async function resolveTwilioWorkspace(req, res, next) {
+  if (!pgReady) return next();
+  try {
+    const callId = String(req.body?.CallSid || req.body?.callId || "");
+    const isIncomingCall = req.path.endsWith("/incoming");
+    const call = callId && !isIncomingCall ? await Call.findByPk(callId) : null;
+    let workspaceId = call?.workspaceId || null;
+    if (!workspaceId) {
+      const toDigits = String(req.body?.To || "").replace(/\D/g, "");
+      if (toDigits) {
+        const settings = await ReceptionistSetting.findAll({
+          attributes: ["workspaceId", "mainLine"],
+        });
+        const matches = settings.filter((setting) => {
+          const configuredDigits = String(setting.mainLine || "").replace(/\D/g, "");
+          return configuredDigits && configuredDigits.slice(-10) === toDigits.slice(-10);
+        });
+        if (matches.length === 1) workspaceId = matches[0].workspaceId;
+      }
+    }
+    if (!workspaceId && !WORKSPACES_ENABLED) {
+      const workspace = await Workspace.findOne({ where: { slug: DEFAULT_WORKSPACE_SLUG } });
+      workspaceId = workspace?.id || null;
+    }
+    if (!workspaceId) {
+      res.type("text/xml");
+      return res.status(404).send(buildClosingTwiml("This phone number is not configured."));
+    }
+    req.workspaceId = workspaceId;
+    return runWithWorkspace(workspaceId, next);
+  } catch (error) {
+    return next(error);
+  }
+}
+
 function publicBaseUrl(req) {
   if (process.env.TWILIO_WEBHOOK_URL) {
     try {
@@ -1453,12 +1529,113 @@ app.get("/api/health", async (_req, res) => {
   });
 });
 
+app.get("/api/auth/config", (_req, res) => {
+  res.json({ workspacesEnabled: WORKSPACES_ENABLED });
+});
+
+app.post("/api/workspaces/register", workspaceRegistrationLimiter, async (req, res) => {
+  if (!WORKSPACES_ENABLED) {
+    return res.status(404).json({ message: "Workspace registration is disabled." });
+  }
+  if (!requireDatabase(res)) return;
+
+  const name = String(req.body?.workspaceName || "").trim();
+  const fullName = String(req.body?.fullName || "").trim();
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const password = String(req.body?.password || "");
+  const slug = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 120);
+
+  if (!name || name.length > 120 || !fullName || fullName.length > 120 ||
+      !EMAIL_PATTERN.test(email) || password.length < 8 || !slug) {
+    return res.status(400).json({
+      message: "A workspace name, full name, valid email, and password of at least 8 characters are required.",
+    });
+  }
+
+  try {
+    const user = await sequelize.transaction(async (transaction) => {
+      const workspace = await Workspace.create({ name, slug, active: true }, { transaction });
+      const clinicName = `${name} Clinic`.slice(0, 120);
+      await Clinic.create({ workspaceId: workspace.id, name: clinicName }, { transaction });
+      await ReceptionistSetting.create({
+        workspaceId: workspace.id,
+        clinics: [clinicName],
+      }, { transaction });
+      const createdUser = await User.create({
+        workspaceId: workspace.id,
+        fullName,
+        email,
+        role: "admin",
+        active: true,
+        passwordHash: await hashPassword(password),
+      }, { transaction });
+      await workspace.update({ ownerUserId: createdUser.id }, { transaction });
+      createdUser.workspace = workspace;
+      createdUser.isWorkspaceOwner = true;
+      return createdUser;
+    });
+    return res.status(201).json({
+      token: signToken(user),
+      user: {
+        ...sanitizeUser(user),
+        workspace: { id: user.workspace.id, name: user.workspace.name, slug: user.workspace.slug },
+        isWorkspaceOwner: true,
+        workspacesEnabled: WORKSPACES_ENABLED,
+      },
+    });
+  } catch (error) {
+    if (error.name === "SequelizeUniqueConstraintError") {
+      return res.status(409).json({
+        message: error.fields?.slug
+          ? "A workspace with a similar name already exists. Choose a different name."
+          : "A user with that email already exists.",
+      });
+    }
+    console.error("Could not register workspace:", error.message);
+    return res.status(500).json({ message: "Could not create the workspace." });
+  }
+});
+
 function requireDatabase(res) {
   if (!pgReady) {
     res.status(503).json({ message: "PostgreSQL is not connected." });
     return false;
   }
   return true;
+}
+
+async function serializeSessionUser(user) {
+  const workspace = user?.workspaceId ? await Workspace.findByPk(user.workspaceId) : null;
+  return {
+    ...sanitizeUser(user),
+    workspace: workspace ? { id: workspace.id, name: workspace.name, slug: workspace.slug } : null,
+    isWorkspaceOwner: Boolean(workspace && workspace.ownerUserId === user.id),
+    workspacesEnabled: WORKSPACES_ENABLED,
+  };
+}
+
+async function publicWorkspaceScope(req, res, next) {
+  if (!pgReady) return next();
+  const slug = WORKSPACES_ENABLED
+    ? String(req.query.workspace || "").trim().toLowerCase()
+    : DEFAULT_WORKSPACE_SLUG;
+  if (!slug) {
+    return res.status(400).json({ message: "A workspace slug is required." });
+  }
+  try {
+    const workspace = await Workspace.findOne({ where: { slug, active: true } });
+    if (!workspace) return res.status(404).json({ message: "Workspace not found." });
+    req.workspaceId = workspace.id;
+    return runWithWorkspace(workspace.id, next);
+  } catch (error) {
+    return next(error);
+  }
 }
 
 // Returns the provider id for a doctor account, or undefined after sending a 400 response.
@@ -1473,7 +1650,12 @@ async function validDoctorProviderId(value, res) {
   return provider.id;
 }
 
-registerClinicAvailabilityRoutes(app, { requireAuth, requireRole, requireDatabase });
+registerClinicAvailabilityRoutes(app, {
+  requireAuth,
+  requireRole,
+  requireDatabase,
+  publicWorkspaceScope,
+});
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -1492,7 +1674,7 @@ app.post("/api/auth/login", loginRateLimiter, async (req, res) => {
   if (typeof user.update === "function") {
     await user.update({ lastLoginAt: new Date() });
   }
-  res.json({ token: signToken(user), user: sanitizeUser(user) });
+  res.json({ token: signToken(user), user: await serializeSessionUser(user) });
 });
 
 app.get("/api/auth/google-config", (_req, res) => {
@@ -1522,9 +1704,19 @@ app.post("/api/auth/google", async (req, res) => {
     return res.status(401).json({ message: "This account is disabled." });
   }
   if (!user) {
+    if (WORKSPACES_ENABLED) {
+      return res.status(403).json({
+        message: "Ask your workspace administrator to create an account before signing in.",
+      });
+    }
+    const workspace = await Workspace.findOne({ where: { slug: DEFAULT_WORKSPACE_SLUG } });
+    if (!workspace) {
+      return res.status(503).json({ message: "The default workspace is unavailable." });
+    }
     // Accounts created from Google sign-in get a random password nobody knows, so they can
     // only sign in with Google unless an admin sets a password.
     user = await User.create({
+      workspaceId: workspace.id,
       fullName: account.name.slice(0, 120),
       email: account.email,
       passwordHash: await hashPassword(randomBytes(32).toString("hex")),
@@ -1534,21 +1726,25 @@ app.post("/api/auth/google", async (req, res) => {
   }
 
   await user.update({ lastLoginAt: new Date() });
-  res.json({ token: signToken(user), user: sanitizeUser(user) });
+  res.json({ token: signToken(user), user: await serializeSessionUser(user) });
 });
 
 app.get("/api/auth/me", requireAuth, async (req, res) => {
-  res.json(sanitizeUser(req.user));
+  res.json(await serializeSessionUser(req.user));
 });
 
 app.post("/api/auth/logout", requireAuth, async (_req, res) => {
   res.sendStatus(204);
 });
 
-app.get("/api/auth/users", requireAuth, requireRole("admin"), async (_req, res) => {
+app.get("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) => {
   if (!requireDatabase(res)) return;
+  const workspace = await Workspace.findByPk(req.workspaceId);
   const users = await User.findAll({ order: [["createdAt", "ASC"]] });
-  res.json(users.map(sanitizeUser));
+  res.json(users.map((user) => ({
+    ...sanitizeUser(user),
+    isWorkspaceOwner: user.id === workspace?.ownerUserId,
+  })));
 });
 
 app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) => {
@@ -1572,6 +1768,7 @@ app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) 
 
   try {
     const user = await User.create({
+      workspaceId: req.workspaceId,
       fullName,
       email,
       role,
@@ -1596,15 +1793,25 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
     return res.status(404).json({ message: "User not found." });
   }
 
+  const workspace = await Workspace.findByPk(req.workspaceId);
+  const isWorkspaceOwner = workspace?.ownerUserId === user.id;
   const updates = {};
   if (req.body?.fullName !== undefined) updates.fullName = String(req.body.fullName).trim();
-  if (req.body?.active !== undefined) updates.active = Boolean(req.body.active);
+  if (req.body?.active !== undefined) {
+    if (isWorkspaceOwner && !req.body.active) {
+      return res.status(400).json({ message: "The workspace owner cannot be disabled." });
+    }
+    updates.active = Boolean(req.body.active);
+  }
   if (req.body?.role !== undefined) {
     if (!ROLES.includes(req.body.role)) {
       return res.status(400).json({ message: `Role must be one of: ${ROLES.join(", ")}.` });
     }
     if (user.id === req.user.id && req.body.role !== "admin") {
       return res.status(400).json({ message: "You cannot remove your own admin role." });
+    }
+    if (isWorkspaceOwner && req.body.role !== "admin") {
+      return res.status(400).json({ message: "The workspace owner must remain an administrator." });
     }
     updates.role = req.body.role;
     if (req.body.role !== "doctor") updates.providerId = null;
@@ -1635,6 +1842,10 @@ app.delete("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req,
   }
   if (user.id === req.user.id) {
     return res.status(400).json({ message: "You cannot delete your own account." });
+  }
+  const workspace = await Workspace.findByPk(req.workspaceId);
+  if (workspace?.ownerUserId === user.id) {
+    return res.status(400).json({ message: "The workspace owner cannot be deleted." });
   }
 
   await user.destroy();
@@ -1734,7 +1945,7 @@ app.post("/api/receptionist/questions", requireAuth, requireRole(...STAFF_ROLES)
   }
 });
 
-app.post("/api/voice/twilio/incoming", async (req, res) => {
+app.post("/api/voice/twilio/incoming", resolveTwilioWorkspace, async (req, res) => {
   const from = req.body?.From || "Unknown caller";
   const callId = req.body?.CallSid || `call-${Date.now()}`;
   const settings = await readReceptionistSettings();
@@ -1835,7 +2046,7 @@ async function readReceptionistConfiguration() {
   }
 }
 
-app.post("/api/voice/twilio/converse", async (req, res) => {
+app.post("/api/voice/twilio/converse", resolveTwilioWorkspace, async (req, res) => {
   const callId = req.body?.CallSid;
   const session = callSessions.get(callId);
   res.type("text/xml");
@@ -1967,7 +2178,7 @@ app.post("/api/voice/twilio/converse", async (req, res) => {
   }));
 });
 
-app.post("/api/voice/twilio/status", async (req, res) => {
+app.post("/api/voice/twilio/status", resolveTwilioWorkspace, async (req, res) => {
   const { CallSid, CallStatus, CallDuration } = req.body || {};
 
   if (CallStatus === "completed" && CallSid) {
@@ -2155,7 +2366,12 @@ function mergeSettingsPatch(current, body) {
 }
 
 async function readReceptionistSettings() {
-  const row = pgReady ? await ReceptionistSetting.findByPk(1) : null;
+  const row = pgReady
+    ? (await ReceptionistSetting.findOrCreate({
+        where: { workspaceId: getWorkspaceId() },
+        defaults: { clinics: defaultClinics },
+      }))[0]
+    : null;
   if (!row) {
     return { ...defaultSettings, clinics: [...defaultClinics] };
   }
@@ -2174,7 +2390,11 @@ async function readReceptionistSettings() {
 }
 
 async function saveReceptionistSettings(settings) {
-  await ReceptionistSetting.update(settings, { where: { id: 1 } });
+  const [row] = await ReceptionistSetting.findOrCreate({
+    where: { workspaceId: getWorkspaceId() },
+    defaults: { clinics: defaultClinics },
+  });
+  await row.update(settings);
 }
 
 function isWithinBusinessHours(settings, now) {
@@ -2240,11 +2460,12 @@ async function generateCallSummary(session) {
 }
 
 async function upsertCallTranscript(callId, lines) {
-  await CallTranscript.upsert({ callId, entries: lines });
+  await CallTranscript.upsert({ callId, entries: lines, workspaceId: getWorkspaceId() });
 }
 
 async function upsertCallSummary(callId, summary, generatedBy) {
   await AiSummary.upsert({
+    workspaceId: getWorkspaceId(),
     callId,
     summary,
     generatedBy,
@@ -2454,7 +2675,7 @@ app.get("/api/calls", requireAuth, requireRole(...STAFF_ROLES), async (_req, res
   }
 });
 
-app.post("/api/voice/calls/incoming", async (req, res) => {
+app.post("/api/voice/calls/incoming", resolveTwilioWorkspace, async (req, res) => {
   const payload = req.body || {};
   const call = {
     id: `call-${Date.now()}`,
@@ -2527,7 +2748,7 @@ app.use(async (error, req, res, _next) => {
     path: req.originalUrl?.split("?")[0] || req.url,
     statusCode: Number(error?.status) >= 400 && Number(error?.status) < 600 ? Number(error.status) : 500,
     stack: error?.stack ? String(error.stack).slice(0, 8000) : null,
-  });
+  }, req.workspaceId);
   res.status(Number(error?.status) >= 400 && Number(error?.status) < 600 ? Number(error.status) : 500)
     .json({ message: error?.publicMessage || "An unexpected error occurred." });
 });

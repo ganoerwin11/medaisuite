@@ -69,7 +69,11 @@ export function ClientPortal() {
         )}
       </section>
 
-      <PublicBookingPage submitBooking={bookAsClient} embedded />
+      <PublicBookingPage
+        submitBooking={bookAsClient}
+        embedded
+        workspaceSlug={user?.workspace?.slug}
+      />
     </div>
   );
 }

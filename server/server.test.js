@@ -29,6 +29,12 @@ const {
   voiceAppointmentInstructions,
 } = await import("./server.js");
 const { localDateTimeToISO } = await import("./clinicAvailability.js");
+const {
+  Clinic,
+  WORKSPACES_ENABLED,
+  runWithWorkspace,
+  workspacesEnabled,
+} = await import("./db.js");
 
 const DEMO_ADMIN_EMAIL = process.env.ADMIN_EMAIL || "admin@clinic.local";
 const DEMO_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ChangeMe123!";
@@ -62,6 +68,21 @@ test("health endpoint responds with ok status", async () => {
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.status, "ok");
+  });
+});
+
+test("workspace registration is exposed only when workspace mode is enabled", async () => {
+  await withServer(async (port) => {
+    const configResponse = await fetch(`http://127.0.0.1:${port}/api/auth/config`);
+    assert.equal(configResponse.status, 200);
+    assert.equal((await configResponse.json()).workspacesEnabled, WORKSPACES_ENABLED);
+
+    const response = await fetch(`http://127.0.0.1:${port}/api/workspaces/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceName: "Example", fullName: "Admin", email: "admin@example.com", password: "password123" }),
+    });
+    assert.equal(response.status, WORKSPACES_ENABLED ? 503 : 404);
   });
 });
 
@@ -149,6 +170,27 @@ test("authentication environment rejects missing secrets", () => {
     }),
     true,
   );
+});
+
+test("workspace mode is enabled only by an explicit true setting", () => {
+  assert.equal(workspacesEnabled({ WORKSPACES_ENABLED: "true" }), true);
+  assert.equal(workspacesEnabled({ WORKSPACES_ENABLED: "false" }), false);
+  assert.equal(workspacesEnabled({}), false);
+});
+
+test("database queries are scoped to the active workspace", async () => {
+  const firstQuery = { where: { active: true } };
+  const secondQuery = { where: { active: true } };
+  const updateQuery = { where: { id: 8 }, attributes: { name: "Updated clinic" } };
+
+  await runWithWorkspace(17, () => Clinic.runHooks("beforeFind", firstQuery));
+  await runWithWorkspace(29, () => Clinic.runHooks("beforeFind", secondQuery));
+  await runWithWorkspace(17, () => Clinic.runHooks("beforeBulkUpdate", updateQuery));
+
+  assert.deepEqual(firstQuery.where, { active: true, workspaceId: 17 });
+  assert.deepEqual(secondQuery.where, { active: true, workspaceId: 29 });
+  assert.deepEqual(updateQuery.where, { id: 8, workspaceId: 17 });
+  assert.equal(updateQuery.attributes.workspaceId, 17);
 });
 
 test("login rate limiter blocks repeated attempts and supplies Retry-After", () => {

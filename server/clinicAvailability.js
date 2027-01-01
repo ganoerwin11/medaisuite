@@ -618,7 +618,7 @@ function asyncRoute(handler) {
 
 export function registerClinicAvailabilityRoutes(
   app,
-  { requireAuth, requireRole, requireDatabase },
+  { requireAuth, requireRole, requireDatabase, publicWorkspaceScope },
 ) {
   app.get(
     "/api/clinics",
@@ -1065,6 +1065,7 @@ export function registerClinicAvailabilityRoutes(
   app.get(
     "/api/public/clinics",
     publicReadLimiter,
+    publicWorkspaceScope,
     asyncRoute(async (_req, res) => {
       if (!requireDatabase(res)) return;
       const clinics = await Clinic.findAll({
@@ -1078,6 +1079,7 @@ export function registerClinicAvailabilityRoutes(
   app.get(
     "/api/public/clinics/:clinicId/providers",
     publicReadLimiter,
+    publicWorkspaceScope,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const clinic = await findActiveClinic(req.params.clinicId);
@@ -1101,6 +1103,7 @@ export function registerClinicAvailabilityRoutes(
   app.get(
     "/api/public/clinics/:clinicId/availability",
     publicReadLimiter,
+    publicWorkspaceScope,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const clinic = await findActiveClinic(req.params.clinicId);
@@ -1126,6 +1129,7 @@ export function registerClinicAvailabilityRoutes(
   app.post(
     "/api/public/clinics/:clinicId/appointments",
     publicBookingLimiter,
+    publicWorkspaceScope,
     asyncRoute(async (req, res) => {
       if (!requireDatabase(res)) return;
       const clinic = await findActiveClinic(req.params.clinicId);

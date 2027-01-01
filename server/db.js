@@ -1,5 +1,6 @@
 import { DataTypes, Op, Sequelize } from "sequelize";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const DB_NAME = process.env.DB_NAME || "medai_suite";
 const dbOptions = {
@@ -15,6 +16,47 @@ export const sequelize = new Sequelize(DB_NAME, null, null, {
   ...dbOptions,
   define: { underscored: true, timestamps: true },
 });
+
+const workspaceContext = new AsyncLocalStorage();
+export function workspacesEnabled(env = process.env) {
+  return String(env.WORKSPACES_ENABLED || "").toLowerCase() === "true";
+}
+export const WORKSPACES_ENABLED = workspacesEnabled();
+export const DEFAULT_WORKSPACE_SLUG = "default";
+
+export function getWorkspaceId() {
+  return workspaceContext.getStore()?.workspaceId ?? null;
+}
+
+export function runWithWorkspace(workspaceId, callback) {
+  const id = Number(workspaceId);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error("A valid workspace ID is required for this operation.");
+  }
+  return workspaceContext.run({ workspaceId: id }, callback);
+}
+
+sequelize.addHook("beforeDefine", (attributes, options) => {
+  if (options.tableName !== "workspaces") {
+    attributes.workspaceId = {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      references: { model: "workspaces", key: "id" },
+      onDelete: "CASCADE",
+    };
+  }
+});
+
+export const Workspace = sequelize.define(
+  "Workspace",
+  {
+    name: { type: DataTypes.STRING(120), allowNull: false },
+    slug: { type: DataTypes.STRING(120), allowNull: false, unique: true },
+    active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    ownerUserId: { type: DataTypes.INTEGER, allowNull: true },
+  },
+  { tableName: "workspaces" },
+);
 
 const money = { type: DataTypes.STRING(20), allowNull: false };
 
@@ -34,7 +76,7 @@ export const Order = sequelize.define(
 export const ReceptionistSetting = sequelize.define(
   "ReceptionistSetting",
   {
-    id: { type: DataTypes.INTEGER, primaryKey: true },
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
     enabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     recordingEnabled: {
       type: DataTypes.BOOLEAN,
@@ -71,7 +113,7 @@ export const ReceptionistSetting = sequelize.define(
 export const Question = sequelize.define(
   "Question",
   {
-    code: { type: DataTypes.STRING(8), allowNull: true, unique: true },
+    code: { type: DataTypes.STRING(8), allowNull: true },
     section: { type: DataTypes.STRING(80), allowNull: true },
     prompt: { type: DataTypes.TEXT, allowNull: false },
     type: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "text" },
@@ -120,7 +162,7 @@ export const CallTranscript = sequelize.define(
 export const Patient = sequelize.define(
   "Patient",
   {
-    patientNumber: { type: DataTypes.STRING(20), allowNull: true, unique: true },
+    patientNumber: { type: DataTypes.STRING(20), allowNull: true },
     firstName: { type: DataTypes.STRING(80), allowNull: false, defaultValue: "" },
     lastName: { type: DataTypes.STRING(80), allowNull: false, defaultValue: "" },
     dateOfBirth: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
@@ -213,7 +255,7 @@ export const User = sequelize.define(
 export const Clinic = sequelize.define(
   "Clinic",
   {
-    name: { type: DataTypes.STRING(120), allowNull: false, unique: true },
+    name: { type: DataTypes.STRING(120), allowNull: false },
     location: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
     contactPhone: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
     contactEmail: { type: DataTypes.STRING(160), allowNull: false, defaultValue: "" },
@@ -548,6 +590,52 @@ Assistant.hasMany(UsageLog, { foreignKey: "assistantId", as: "usageLogs", onDele
 UsageLog.belongsTo(Assistant, { foreignKey: "assistantId", as: "assistant" });
 Widget.hasMany(UsageLog, { foreignKey: "widgetId", as: "usageLogs", onDelete: "SET NULL" });
 UsageLog.belongsTo(Widget, { foreignKey: "widgetId", as: "widget" });
+Workspace.hasMany(User, { foreignKey: "workspaceId", as: "members", onDelete: "CASCADE" });
+User.belongsTo(Workspace, { foreignKey: "workspaceId", as: "workspace" });
+
+for (const model of Object.values(sequelize.models)) {
+  if (!model.rawAttributes.workspaceId) continue;
+
+  const applyWorkspaceFilter = (options) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId == null) return;
+    options.where = { ...(options.where || {}), workspaceId };
+  };
+  model.addHook("beforeFind", applyWorkspaceFilter);
+  model.addHook("beforeCount", applyWorkspaceFilter);
+  model.addHook("beforeBulkUpdate", (options) => {
+    applyWorkspaceFilter(options);
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null) options.attributes.workspaceId = workspaceId;
+  });
+  model.addHook("beforeBulkDestroy", applyWorkspaceFilter);
+  model.addHook("beforeCreate", (instance) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null) instance.workspaceId = workspaceId;
+  });
+  model.addHook("beforeBulkCreate", (instances) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null) {
+      for (const instance of instances) instance.workspaceId = workspaceId;
+    }
+  });
+  model.addHook("beforeUpsert", (values) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null) values.workspaceId = workspaceId;
+  });
+  model.addHook("beforeUpdate", (instance) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null && Number(instance.workspaceId) !== workspaceId) {
+      throw new Error("A record cannot be moved to another workspace.");
+    }
+  });
+  model.addHook("beforeDestroy", (instance) => {
+    const workspaceId = getWorkspaceId();
+    if (workspaceId != null && Number(instance.workspaceId) !== workspaceId) {
+      throw new Error("A record cannot be deleted from another workspace.");
+    }
+  });
+}
 
 async function ensureDatabaseExists() {
   const admin = new Sequelize("postgres", null, null, {
@@ -571,6 +659,74 @@ export async function connectAndSync() {
   await ensureDatabaseExists();
   await sequelize.authenticate();
   await sequelize.sync();
+  const tenantModels = Object.values(sequelize.models).filter(
+    (model) => model.rawAttributes.workspaceId,
+  );
+  for (const model of tenantModels) {
+    const table = `"${model.getTableName()}"`;
+    await sequelize.query(
+      `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "workspace_id" INTEGER`,
+    );
+  }
+  const [workspace] = await Workspace.findOrCreate({
+    where: { slug: DEFAULT_WORKSPACE_SLUG },
+    defaults: {
+      name: String(process.env.WORKSPACE_NAME || "Default Workspace").trim().slice(0, 120),
+      slug: DEFAULT_WORKSPACE_SLUG,
+    },
+  });
+  for (const model of tenantModels) {
+    const tableName = String(model.getTableName());
+    const table = `"${tableName}"`;
+    await sequelize.query(
+      `UPDATE ${table} SET "workspace_id" = :workspaceId WHERE "workspace_id" IS NULL`,
+      { replacements: { workspaceId: workspace.id } },
+    );
+    const indexName = `${tableName}_workspace_id_idx`;
+    await sequelize.query(`CREATE INDEX IF NOT EXISTS "${indexName}" ON ${table} ("workspace_id")`);
+    const constraintName = `${tableName}_workspace_id_fkey`;
+    await sequelize.query(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = '${constraintName}'
+        ) THEN
+          ALTER TABLE ${table}
+            ADD CONSTRAINT "${constraintName}"
+            FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;
+        END IF;
+      END $$;
+    `);
+    await sequelize.query(
+      `ALTER TABLE ${table} ALTER COLUMN "workspace_id" SET NOT NULL`,
+    );
+  }
+  await sequelize.query(`
+    CREATE SEQUENCE IF NOT EXISTS "receptionist_settings_id_seq"
+      OWNED BY "receptionist_settings"."id";
+    ALTER TABLE "receptionist_settings"
+      ALTER COLUMN "id" SET DEFAULT nextval('receptionist_settings_id_seq');
+  `);
+  await sequelize.query(`
+    SELECT setval(
+      'receptionist_settings_id_seq',
+      GREATEST(COALESCE((SELECT MAX("id") FROM "receptionist_settings"), 0), 1),
+      COALESCE((SELECT MAX("id") FROM "receptionist_settings"), 0) > 0
+    );
+  `);
+  await sequelize.query('ALTER TABLE "clinics" DROP CONSTRAINT IF EXISTS "clinics_name_key"');
+  await sequelize.query('ALTER TABLE "patients" DROP CONSTRAINT IF EXISTS "patients_patient_number_key"');
+  await sequelize.query('ALTER TABLE "questionnaire_questions" DROP CONSTRAINT IF EXISTS "questionnaire_questions_code_key"');
+  await sequelize.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS "receptionist_settings_workspace_id"
+      ON "receptionist_settings" ("workspace_id");
+    CREATE UNIQUE INDEX IF NOT EXISTS "clinics_workspace_id_name"
+      ON "clinics" ("workspace_id", "name");
+    CREATE UNIQUE INDEX IF NOT EXISTS "patients_workspace_id_patient_number"
+      ON "patients" ("workspace_id", "patient_number");
+    CREATE UNIQUE INDEX IF NOT EXISTS "questionnaire_questions_workspace_id_code"
+      ON "questionnaire_questions" ("workspace_id", "code");
+  `);
   await sequelize.query(`
     ALTER TABLE "appointments"
       ADD COLUMN IF NOT EXISTS "clinic_id" INTEGER REFERENCES "clinics"("id") ON DELETE CASCADE,
