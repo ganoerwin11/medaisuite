@@ -152,6 +152,12 @@ function Dashboard() {
   const [settings, setSettings] = useState(defaultReceptionistSettings);
   const provider = settings.telephonyProvider;
   const [twilioStatus, setTwilioStatus] = useState({ configured: false });
+  const [twilioSettings, setTwilioSettings] = useState({
+    accountSid: "",
+    authToken: "",
+    testToNumber: "",
+  });
+  const [twilioSaving, setTwilioSaving] = useState(false);
   const [customQuestions, setCustomQuestions] = useState(() => {
     try {
       const savedQuestions = localStorage.getItem("receptionistQuestions");
@@ -212,6 +218,12 @@ function Dashboard() {
         if (twilioStatusResponse.ok) {
           const nextTwilioStatus = await twilioStatusResponse.json();
           setTwilioStatus(nextTwilioStatus);
+          setTwilioSettings((current) => ({
+            ...current,
+            accountSid: nextTwilioStatus.accountSid || "",
+            testToNumber: nextTwilioStatus.testToNumber || "",
+            authToken: "",
+          }));
           if (nextTwilioStatus.configured) {
             setToast(
               "Twilio is connected and ready for inbound voice routing.",
@@ -396,6 +408,14 @@ function Dashboard() {
       try {
         const response = await apiFetch("/api/voice/twilio/status");
         const status = response.ok ? await response.json() : null;
+        if (status) {
+          setTwilioStatus(status);
+          setTwilioSettings((current) => ({
+            ...current,
+            accountSid: status.accountSid || "",
+            testToNumber: status.testToNumber || "",
+          }));
+        }
         if (status?.configured) {
           setToast("Twilio is connected and ready for inbound voice routing.");
           return;
@@ -418,6 +438,38 @@ function Dashboard() {
     setToast(
       `${nextProvider === "twilio" ? "Twilio" : "Other provider"} selected. Connect your secure voice backend to enable calling.`,
     );
+  }
+
+  async function saveTwilioSettings() {
+    setTwilioSaving(true);
+    try {
+      const response = await apiFetch("/api/voice/twilio/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(twilioSettings),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || "Could not save Twilio settings.");
+      setTwilioSettings((current) => ({ ...current, authToken: "" }));
+
+      const statusResponse = await apiFetch("/api/voice/twilio/status");
+      const status = await statusResponse.json().catch(() => ({}));
+      if (statusResponse.ok) {
+        setTwilioStatus(status);
+        setTwilioSettings((current) => ({
+          ...current,
+          accountSid: status.accountSid || "",
+          testToNumber: status.testToNumber || "",
+        }));
+      }
+      setToast(status.configured
+        ? "Workspace Twilio settings saved and connected."
+        : `Workspace Twilio settings saved. ${status.error || ""}`);
+    } catch (error) {
+      setToast(error.message || "Could not save workspace Twilio settings.");
+    } finally {
+      setTwilioSaving(false);
+    }
   }
 
   async function saveSettings(patch) {
@@ -592,6 +644,14 @@ function Dashboard() {
       provider={provider}
       settings={settings}
       twilioConfigured={twilioStatus.configured}
+      twilioStatus={twilioStatus}
+      twilioSettings={twilioSettings}
+      twilioSaving={twilioSaving}
+      canManageTwilio={user?.role === "admin"}
+      onTwilioSettingChange={(field, value) =>
+        setTwilioSettings((current) => ({ ...current, [field]: value }))
+      }
+      onSaveTwilioSettings={saveTwilioSettings}
       onProviderChange={handleProviderChange}
       onSpeechProviderChange={(value) =>
         saveSettings({ speechProvider: value })
@@ -1627,7 +1687,13 @@ function Receptionist({
   provider,
   settings,
   twilioConfigured,
+  twilioStatus,
+  twilioSettings,
+  twilioSaving,
+  canManageTwilio,
   onProviderChange,
+  onTwilioSettingChange,
+  onSaveTwilioSettings,
   onSpeechProviderChange,
   onSettingChange,
   onSettingSave,
@@ -1654,6 +1720,19 @@ function Receptionist({
       : provider === "twilio"
         ? "Enabled · Twilio not configured"
         : "Enabled · select a telephony provider";
+
+  async function copyWebhookUrl() {
+    if (!twilioStatus.webhookUrl) {
+      onToast("The webhook URL is not available.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(twilioStatus.webhookUrl);
+      onToast("Twilio webhook URL copied.");
+    } catch {
+      onToast("Could not copy automatically. Select and copy the webhook URL.");
+    }
+  }
 
   return (
     <div data-provider-adapter={providerAdapter.provider}>
@@ -1750,6 +1829,74 @@ function Receptionist({
                 <option value="other">Other provider</option>
               </select>
             </ConfigRow>
+            {provider === "twilio" && canManageTwilio && (
+              <>
+                <ConfigRow
+                  title="Twilio Account SID"
+                  detail="Stored for this workspace"
+                >
+                  <input
+                    aria-label="Twilio Account SID"
+                    type="text"
+                    autoComplete="off"
+                    value={twilioSettings.accountSid}
+                    onChange={(event) => onTwilioSettingChange("accountSid", event.target.value)}
+                    placeholder="AC…"
+                  />
+                </ConfigRow>
+                <ConfigRow
+                  title="Twilio Auth Token"
+                  detail={twilioStatus.authTokenConfigured
+                    ? "Saved encrypted; leave blank to keep the current token"
+                    : "Encrypted before it is stored"}
+                >
+                  <input
+                    aria-label="Twilio Auth Token"
+                    type="password"
+                    autoComplete="new-password"
+                    value={twilioSettings.authToken}
+                    onChange={(event) => onTwilioSettingChange("authToken", event.target.value)}
+                    placeholder={twilioStatus.authTokenConfigured ? "Saved" : "Enter Auth Token"}
+                  />
+                </ConfigRow>
+                <ConfigRow
+                  title="Test destination"
+                  detail="Number used by the Test receptionist action"
+                >
+                  <input
+                    aria-label="Twilio test destination"
+                    type="tel"
+                    value={twilioSettings.testToNumber}
+                    onChange={(event) => onTwilioSettingChange("testToNumber", event.target.value)}
+                    placeholder="+15551234567"
+                  />
+                </ConfigRow>
+                <ConfigRow
+                  title="Inbound webhook URL"
+                  detail="Copy this URL into the Twilio phone number's Voice configuration"
+                >
+                  <div className="twilio-webhook-control">
+                    <input aria-label="Twilio inbound webhook URL" readOnly value={twilioStatus.webhookUrl || ""} />
+                    <button type="button" className="text-button" onClick={copyWebhookUrl}>
+                      Copy
+                    </button>
+                  </div>
+                </ConfigRow>
+                {twilioStatus.error && (
+                  <p className="login-error" role="status">{twilioStatus.error}</p>
+                )}
+                <div className="config-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={onSaveTwilioSettings}
+                    disabled={twilioSaving}
+                  >
+                    {twilioSaving ? "Saving…" : "Save Twilio settings"}
+                  </button>
+                </div>
+              </>
+            )}
             <ConfigRow
               title="Speech services"
               detail="Speech-to-text & text-to-speech"
@@ -1821,8 +1968,8 @@ function Receptionist({
               </div>
             </ConfigRow>
             <ConfigRow
-              title="Shared main line"
-              detail="One number for all clinics · the AI asks which clinic"
+              title="Shared main line / Twilio number"
+              detail="Used as the inbound line and outbound caller ID"
             >
               <input
                 aria-label="Shared main line"

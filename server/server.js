@@ -39,6 +39,7 @@ import {
   readQuestions,
   writeQuestions,
 } from "./saveIntake.js";
+import { decryptWorkspaceSecret, encryptWorkspaceSecret } from "./workspaceSecrets.js";
 import { getGoogleClientId, verifyGoogleCredential } from "./googleAuth.js";
 import {
   ROLES,
@@ -73,10 +74,6 @@ if (IS_PRODUCTION) {
 }
 const PORT = Number(process.env.PORT || 3001);
 const DB_NAME = process.env.DB_NAME || "medai_suite";
-const twilioClient =
-  process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN
-    ? twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN)
-    : null;
 const openaiClient = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   : null;
@@ -1505,16 +1502,6 @@ async function resolveTwilioWorkspace(req, res, next) {
 }
 
 function publicBaseUrl(req) {
-  if (process.env.TWILIO_WEBHOOK_URL) {
-    try {
-      const configured = new URL(process.env.TWILIO_WEBHOOK_URL);
-      if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(configured.hostname)) {
-        return configured.origin;
-      }
-    } catch {
-      // Fall through to request-derived origin.
-    }
-  }
   const proto = String(req.get("x-forwarded-proto") || req.protocol).split(",")[0].trim();
   const host = String(req.get("x-forwarded-host") || req.get("host")).split(",")[0].trim();
   return `${proto}://${host}`;
@@ -1525,7 +1512,7 @@ app.get("/api/health", async (_req, res) => {
     status: "ok",
     database: pgReady ? "postgres" : "fallback",
     message: pgReady ? "Connected to PostgreSQL." : "Using demo data fallback.",
-    twilio: twilioClient ? "connected" : "not-configured",
+    twilio: "configured per workspace",
   });
 });
 
@@ -1852,30 +1839,109 @@ app.delete("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req,
   res.sendStatus(204);
 });
 
-app.get("/api/voice/twilio/status", requireAuth, requireRole(...STAFF_ROLES), async (_req, res) => {
-  const base = {
-    phoneNumber: toE164(process.env.TWILIO_PHONE_NUMBER) || null,
-    webhookUrl: process.env.TWILIO_WEBHOOK_URL || null,
-    testToNumber: toE164(process.env.TWILIO_TEST_TO_NUMBER) || null,
-  };
+app.get("/api/voice/twilio/status", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
+  const webhookUrl = `${publicBaseUrl(req)}/api/voice/twilio/incoming`;
+  if (!pgReady) {
+    return res.json({
+      configured: false,
+      accountSid: "",
+      authTokenConfigured: false,
+      phoneNumber: null,
+      testToNumber: null,
+      webhookUrl,
+      error: "Connect PostgreSQL to configure workspace Twilio settings.",
+    });
+  }
 
-  if (!twilioClient) {
+  const settings = await ReceptionistSetting.findOne();
+  const base = {
+    accountSid: settings?.twilioAccountSid || "",
+    authTokenConfigured: Boolean(settings?.twilioAuthTokenEncrypted),
+    phoneNumber: toE164(settings?.mainLine) || null,
+    testToNumber: toE164(settings?.twilioTestToNumber) || null,
+    webhookUrl,
+  };
+  if (!settings?.twilioAccountSid || !settings.twilioAuthTokenEncrypted) {
     return res.json({
       ...base,
       configured: false,
-      error: "Add TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN to the .env file.",
+      error: "Enter this workspace's Twilio Account SID and Auth Token below.",
     });
   }
 
   try {
-    await twilioClient.api.accounts(process.env.TWILIO_ACCOUNT_SID).fetch();
-    res.json({ ...base, configured: true });
+    const client = createWorkspaceTwilioClient(settings);
+    await client.api.accounts(settings.twilioAccountSid).fetch();
+    return res.json({ ...base, configured: true });
   } catch (error) {
-    res.json({
+    return res.json({
       ...base,
       configured: false,
-      error: `Twilio rejected the credentials: ${error.message}`,
+      error: error.message.includes("WORKSPACE_SECRETS_KEY")
+        ? error.message
+        : `Twilio rejected the workspace credentials: ${error.message}`,
     });
+  }
+});
+
+app.put("/api/voice/twilio/settings", requireAuth, requireRole("admin"), async (req, res) => {
+  if (!requireDatabase(res)) return;
+  const updates = {};
+
+  try {
+    if (req.body?.accountSid !== undefined) {
+      const accountSid = optionalText(req.body.accountSid, "Twilio Account SID", 64);
+      if (accountSid && !/^[a-zA-Z0-9]{6,64}$/.test(accountSid)) {
+        return res.status(400).json({ message: "Enter a valid Twilio Account SID." });
+      }
+      updates.twilioAccountSid = accountSid;
+    }
+
+    if (req.body?.testToNumber !== undefined) {
+      const testToNumber = optionalText(req.body.testToNumber, "Test destination", 40);
+      if (testToNumber && !PHONE_PATTERN.test(testToNumber)) {
+        return res.status(400).json({ message: "Test destination is not a valid phone number." });
+      }
+      updates.twilioTestToNumber = testToNumber;
+    }
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+
+  if (req.body?.authToken !== undefined) {
+    const authToken = String(req.body.authToken || "");
+    if (authToken.length > 256) {
+      return res.status(400).json({ message: "Twilio Auth Token is too long." });
+    }
+    if (authToken) {
+      try {
+        updates.twilioAuthTokenEncrypted = encryptWorkspaceSecret(authToken);
+      } catch (error) {
+        return res.status(503).json({ message: error.message });
+      }
+    }
+  }
+
+  if (req.body?.clearAuthToken !== undefined) {
+    if (typeof req.body.clearAuthToken !== "boolean") {
+      return res.status(400).json({ message: "clearAuthToken must be true or false." });
+    }
+    if (req.body.clearAuthToken) updates.twilioAuthTokenEncrypted = "";
+  }
+
+  try {
+    const settings = await getWorkspaceSettingsRow();
+    await settings.update(updates);
+    res.json({
+      accountSid: settings.twilioAccountSid,
+      authTokenConfigured: Boolean(settings.twilioAuthTokenEncrypted),
+      phoneNumber: toE164(settings.mainLine) || null,
+      testToNumber: toE164(settings.twilioTestToNumber) || null,
+      webhookUrl: `${publicBaseUrl(req)}/api/voice/twilio/incoming`,
+    });
+  } catch (error) {
+    console.error("Could not save workspace Twilio settings:", error.message);
+    res.status(500).json({ message: "Could not save workspace Twilio settings." });
   }
 });
 
@@ -2228,16 +2294,23 @@ app.put("/api/receptionist/settings", requireAuth, requireRole(...STAFF_ROLES), 
 });
 
 app.post("/api/voice/twilio/call", requireAuth, requireRole(...STAFF_ROLES), async (req, res) => {
-  if (!twilioClient) {
-    return res.status(400).json({
-      message:
-        "Twilio is not configured. Add the Twilio credentials to the .env file first.",
-    });
+  if (!pgReady) {
+    return res.status(503).json({ message: "Connect PostgreSQL to configure workspace Twilio settings." });
   }
 
+  const settings = await ReceptionistSetting.findOne();
+  let client;
+  try {
+    client = settings ? createWorkspaceTwilioClient(settings) : null;
+  } catch (error) {
+    return res.status(503).json({ message: error.message });
+  }
+  if (!client) {
+    return res.status(400).json({ message: "Configure this workspace's Twilio Account SID and Auth Token first." });
+  }
   const { to, message, questions } = req.body || {};
-  const destination = toE164(to || process.env.TWILIO_TEST_TO_NUMBER);
-  const from = toE164(process.env.TWILIO_PHONE_NUMBER);
+  const destination = toE164(to || settings.twilioTestToNumber);
+  const from = toE164(settings.mainLine);
   const configuredQuestions =
     Array.isArray(questions) && questions.length
       ? questions
@@ -2250,13 +2323,12 @@ app.post("/api/voice/twilio/call", requireAuth, requireRole(...STAFF_ROLES), asy
 
   if (!destination || !from) {
     return res.status(400).json({
-      message:
-        "Set TWILIO_PHONE_NUMBER and TWILIO_TEST_TO_NUMBER in the .env file to place a test call.",
+      message: "Set this workspace's main Twilio phone number and test destination before placing a test call.",
     });
   }
 
   try {
-    const call = await twilioClient.calls.create({
+    const call = await client.calls.create({
       to: destination,
       from,
       twiml: `<Response><Say voice="alice">${speechMessage.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</Say><Pause length="1" /><Say voice="alice">You are now being connected to our clinic care team.</Say></Response>`,
@@ -2366,12 +2438,7 @@ function mergeSettingsPatch(current, body) {
 }
 
 async function readReceptionistSettings() {
-  const row = pgReady
-    ? (await ReceptionistSetting.findOrCreate({
-        where: { workspaceId: getWorkspaceId() },
-        defaults: { clinics: defaultClinics },
-      }))[0]
-    : null;
+  const row = pgReady ? await getWorkspaceSettingsRow() : null;
   if (!row) {
     return { ...defaultSettings, clinics: [...defaultClinics] };
   }
@@ -2390,11 +2457,22 @@ async function readReceptionistSettings() {
 }
 
 async function saveReceptionistSettings(settings) {
+  const row = await getWorkspaceSettingsRow();
+  await row.update(settings);
+}
+
+async function getWorkspaceSettingsRow() {
   const [row] = await ReceptionistSetting.findOrCreate({
     where: { workspaceId: getWorkspaceId() },
     defaults: { clinics: defaultClinics },
   });
-  await row.update(settings);
+  return row;
+}
+
+function createWorkspaceTwilioClient(settings) {
+  if (!settings?.twilioAccountSid || !settings.twilioAuthTokenEncrypted) return null;
+  const authToken = decryptWorkspaceSecret(settings.twilioAuthTokenEncrypted);
+  return twilio(settings.twilioAccountSid, authToken);
 }
 
 function isWithinBusinessHours(settings, now) {

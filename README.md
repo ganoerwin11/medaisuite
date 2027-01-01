@@ -1,4 +1,4 @@
-"# medaisuite
+# medaisuite
 
 ## Workspace deployment mode
 
@@ -12,5 +12,15 @@ installation. Workspace registration and workspace selection are hidden, and
 existing clinic accounts continue to use the single default workspace.
 
 The server creates the default workspace and associates existing records with
-it when it starts. Back up the database before deploying this schema migration."
-"# medaisuite" 
+it when it starts. Back up the database before deploying this schema migration.
+
+## Workspace Twilio setup
+
+Workspace administrators configure the Twilio Account SID, Auth Token, and test
+destination in the receptionist configuration screen. The Auth Token is
+encrypted in PostgreSQL with `WORKSPACE_SECRETS_KEY`; generate a 32-byte
+hexadecimal key and set it on the server before saving credentials. Keep this
+key stable and configure the same key on every server instance; previously saved
+credentials cannot be decrypted if it changes. Store a secure backup of it. The
+workspace's inbound phone number is set as the shared main line. Copy the webhook
+URL shown in the app into the Twilio phone-number configuration.

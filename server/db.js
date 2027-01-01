@@ -105,6 +105,9 @@ export const ReceptionistSetting = sequelize.define(
       defaultValue: "Not connected",
     },
     mainLine: { type: DataTypes.STRING(32), allowNull: false, defaultValue: "" },
+    twilioAccountSid: { type: DataTypes.STRING(64), allowNull: false, defaultValue: "" },
+    twilioAuthTokenEncrypted: { type: DataTypes.TEXT, allowNull: false, defaultValue: "" },
+    twilioTestToNumber: { type: DataTypes.STRING(40), allowNull: false, defaultValue: "" },
     clinics: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
   },
   { tableName: "receptionist_settings" },
@@ -703,6 +706,12 @@ export async function connectAndSync() {
   }
   await sequelize.query(`
     CREATE SEQUENCE IF NOT EXISTS "receptionist_settings_id_seq";
+    ALTER TABLE "receptionist_settings"
+      ADD COLUMN IF NOT EXISTS "twilio_account_sid" VARCHAR(64) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "twilio_auth_token_encrypted" TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "twilio_test_to_number" VARCHAR(40) NOT NULL DEFAULT '';
+  `);
+  await sequelize.query(`
     ALTER TABLE "receptionist_settings"
       ALTER COLUMN "id" SET DEFAULT nextval('receptionist_settings_id_seq');
   `);

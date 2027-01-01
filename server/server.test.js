@@ -30,6 +30,10 @@ const {
 } = await import("./server.js");
 const { localDateTimeToISO } = await import("./clinicAvailability.js");
 const {
+  decryptWorkspaceSecret,
+  encryptWorkspaceSecret,
+} = await import("./workspaceSecrets.js");
+const {
   Clinic,
   WORKSPACES_ENABLED,
   runWithWorkspace,
@@ -178,6 +182,20 @@ test("workspace mode is enabled only by an explicit true setting", () => {
   assert.equal(workspacesEnabled({}), false);
 });
 
+test("workspace Twilio secrets are encrypted and authenticated", () => {
+  const env = { WORKSPACE_SECRETS_KEY: "a".repeat(64) };
+  const encrypted = encryptWorkspaceSecret("twilio-test-token", env);
+  assert.notEqual(encrypted, "twilio-test-token");
+  assert.equal(decryptWorkspaceSecret(encrypted, env), "twilio-test-token");
+  assert.throws(
+    () => decryptWorkspaceSecret(encrypted, { WORKSPACE_SECRETS_KEY: "b".repeat(64) }),
+  );
+  assert.throws(
+    () => encryptWorkspaceSecret("twilio-test-token", {}),
+    /WORKSPACE_SECRETS_KEY/,
+  );
+});
+
 test("database queries are scoped to the active workspace", async () => {
   const firstQuery = { where: { active: true } };
   const secondQuery = { where: { active: true } };
@@ -246,6 +264,31 @@ test("twilio status endpoint is present and responds with configuration info", a
       body.phoneNumber === null || typeof body.phoneNumber === "string",
     );
     assert.ok(body.webhookUrl === null || typeof body.webhookUrl === "string");
+    assert.equal(typeof body.authTokenConfigured, "boolean");
+    assert.equal(Object.hasOwn(body, "authToken"), false);
+    assert.equal(Object.hasOwn(body, "authTokenEncrypted"), false);
+  });
+});
+
+test("workspace Twilio settings are restricted to admins and require PostgreSQL", async () => {
+  await withServer(async (port) => {
+    const anonymous = await fetch(`http://127.0.0.1:${port}/api/voice/twilio/settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountSid: "AC123456", authToken: "secret" }),
+    });
+    assert.equal(anonymous.status, 401);
+
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/voice/twilio/settings`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ accountSid: "AC123456", authToken: "secret" }),
+    });
+    assert.equal(response.status, 503);
   });
 });
 

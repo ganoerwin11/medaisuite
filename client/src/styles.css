@@ -406,10 +406,15 @@
     .config-row:first-child { border-top: 0; }
     .config-row strong { display: block; font-size: 9px; }
     .config-row small { display: block; margin-top: 4px; color: var(--muted); font-size: 8px; }
-    .config-row select, .config-row input[type="time"], .config-row input[type="tel"] {
+    .config-row select, .config-row input[type="time"], .config-row input[type="tel"],
+    .config-row input[type="text"], .config-row input[type="password"] {
       width: auto; min-width: 108px; max-width: 150px; height: 31px; padding: 0 8px; border: 1px solid rgba(224,229,239,.9);
       border-radius: 7px; outline: 0; background: rgba(255,255,255,.72); color: #59667d; font-size: 9px;
     }
+    .config-row input[type="text"], .config-row input[type="password"] { min-width: 160px; max-width: 190px; }
+    .twilio-webhook-control { display: flex; max-width: 320px; align-items: center; gap: 8px; }
+    .config-row .twilio-webhook-control input { min-width: 0; max-width: none; flex: 1; }
+    .config-actions { display: flex; justify-content: flex-end; padding: 10px 0; border-top: 1px solid var(--line); }
     .questionnaire-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px 12px; }
     .questionnaire-grid label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 8px; font-weight: 700; }
     .questionnaire-grid label.full-width { grid-column: 1 / -1; }
@@ -483,6 +488,8 @@
     body.dark-mode .config-row select,
     body.dark-mode .config-row input[type="time"],
     body.dark-mode .config-row input[type="tel"],
+    body.dark-mode .config-row input[type="text"],
+    body.dark-mode .config-row input[type="password"],
     body.dark-mode .questionnaire-grid input,
     body.dark-mode .questionnaire-grid select,
     body.dark-mode .questionnaire-grid textarea,
