@@ -27,6 +27,7 @@ import { TelephonyProviderAdapter } from "./telephony/TelephonyProviderAdapter.j
 import { useAuth } from "./auth/AuthContext.jsx";
 import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
+import { WorkspaceSwitcher } from "./auth/WorkspaceSwitcher.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
 import { ClientPortal } from "./calendar/ClientPortal.jsx";
@@ -137,8 +138,10 @@ function App() {
   const { status, user } = useAuth();
   if (status === "loading") return <LoadingScreen />;
   if (status !== "signedIn") return <Login />;
-  if (user?.role === "client") return <ClientPortal />;
-  return <Dashboard />;
+  if (user?.role === "client") {
+    return <ClientPortal key={user.workspace?.id || "default"} />;
+  }
+  return <Dashboard key={user.workspace?.id || "default"} />;
 }
 
 function Dashboard() {
@@ -908,6 +911,7 @@ function Sidebar({ activeNav, mobileMenuOpen, onNavigate, onClose, navigation, u
         </p>
         <a href="mailto:support@sampleclinic.com">Visit help center &rarr;</a>
       </div>
+      <WorkspaceSwitcher className="sidebar-workspace-switcher" />
       <div className="profile">
         <div className="avatar" aria-hidden="true">
           {initials}

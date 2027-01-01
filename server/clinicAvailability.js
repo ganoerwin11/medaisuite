@@ -10,6 +10,7 @@ import {
   Provider,
   ProviderSchedule,
   User,
+  WorkspaceMembership,
   sequelize,
 } from "./db.js";
 
@@ -72,8 +73,9 @@ async function findActiveClinic(clinicId) {
 async function findBookableProvider(clinicId, providerId) {
   const id = Number(providerId);
   if (!Number.isInteger(id) || id <= 0) return null;
-  const approver = await User.findOne({
+  const approver = await WorkspaceMembership.findOne({
     where: { role: "doctor", active: true, providerId: id },
+    include: [{ model: User, as: "user", where: { active: true }, attributes: ["id"], required: true }],
   });
   if (!approver) return null;
   return Provider.findOne({ where: { id, clinicId } });
@@ -781,11 +783,12 @@ export function registerClinicAvailabilityRoutes(
       if (!requireDatabase(res)) return;
       const where = req.query.clinicId ? { clinicId: req.query.clinicId } : {};
       if (req.query.bookableOnly) {
-        const doctorUsers = await User.findAll({
+        const doctorMemberships = await WorkspaceMembership.findAll({
           where: { role: "doctor", active: true, providerId: { [Op.ne]: null } },
           attributes: ["providerId"],
+          include: [{ model: User, as: "user", where: { active: true }, attributes: ["id"], required: true }],
         });
-        where.id = doctorUsers.map((doctorUser) => doctorUser.providerId);
+        where.id = doctorMemberships.map((membership) => membership.providerId);
       }
       const providers = await Provider.findAll({
         where,
@@ -1084,14 +1087,15 @@ export function registerClinicAvailabilityRoutes(
       if (!requireDatabase(res)) return;
       const clinic = await findActiveClinic(req.params.clinicId);
       if (!clinic) throw httpError(404, "Clinic not found.");
-      const approvers = await User.findAll({
+      const approvers = await WorkspaceMembership.findAll({
         where: { role: "doctor", active: true, providerId: { [Op.ne]: null } },
         attributes: ["providerId"],
+        include: [{ model: User, as: "user", where: { active: true }, attributes: ["id"], required: true }],
       });
       const providers = await Provider.findAll({
         where: {
           clinicId: clinic.id,
-          id: approvers.map((user) => user.providerId),
+          id: approvers.map((membership) => membership.providerId),
         },
         attributes: ["id", "name", "specialty"],
         order: [["name", "ASC"]],

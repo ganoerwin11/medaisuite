@@ -11,6 +11,8 @@ export function UserManagement({ onToast }) {
   const [error, setError] = useState("");
   const [form, setForm] = useState({ fullName: "", email: "", password: "", role: "staff", providerId: "" });
   const [creating, setCreating] = useState(false);
+  const [existingMemberForm, setExistingMemberForm] = useState({ email: "", role: "staff", providerId: "" });
+  const [addingExistingMember, setAddingExistingMember] = useState(false);
   const [providers, setProviders] = useState([]);
   const [clinics, setClinics] = useState([]);
   const [doctorForm, setDoctorForm] = useState({ name: "", specialty: "", clinicId: "" });
@@ -90,6 +92,29 @@ export function UserManagement({ onToast }) {
     }
   }
 
+  async function handleAddExistingMember(event) {
+    event.preventDefault();
+    setAddingExistingMember(true);
+    try {
+      const response = await apiFetch("/api/auth/workspace-members", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(existingMemberForm),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.message || "Could not add the existing account.");
+      }
+      setExistingMemberForm({ email: "", role: "staff", providerId: "" });
+      onToast?.(`${body.fullName} was added to this workspace.`);
+      await loadUsers();
+    } catch (addError) {
+      onToast?.(addError.message || "Could not add the existing account.");
+    } finally {
+      setAddingExistingMember(false);
+    }
+  }
+
   async function handleCreateDoctor(event) {
     event.preventDefault();
     setCreatingDoctor(true);
@@ -131,7 +156,7 @@ export function UserManagement({ onToast }) {
   }
 
   async function deleteUser(row) {
-    if (!window.confirm(`Delete ${row.fullName}? This cannot be undone.`)) return;
+    if (!window.confirm(`Remove ${row.fullName} from this workspace? Their account and access to other workspaces will be kept.`)) return;
     try {
       const response = await apiFetch(`/api/auth/users/${row.id}`, { method: "DELETE" });
       if (!response.ok) {
@@ -139,7 +164,7 @@ export function UserManagement({ onToast }) {
         throw new Error(body.message || "Could not delete the user.");
       }
       setUsers((current) => current.filter((item) => item.id !== row.id));
-      onToast?.(`${row.fullName} was deleted.`);
+      onToast?.(`${row.fullName} was removed from this workspace.`);
     } catch (deleteError) {
       onToast?.(deleteError.message || "Could not delete the user.");
     }
@@ -152,7 +177,7 @@ export function UserManagement({ onToast }) {
           <div>
             <h2 className="panel-title">Staff accounts</h2>
             <p className="panel-subtitle">
-              Manage who can sign in to the clinic dashboard and what they can access
+              Roles are scoped to this workspace. Disabling an account blocks sign-in everywhere; Remove only revokes access here.
               {currentUser?.workspacesEnabled && currentUser.workspace && (
                 <>
                   {" · "}
@@ -241,7 +266,7 @@ export function UserManagement({ onToast }) {
                       onClick={() => deleteUser(row)}
                       disabled={row.id === currentUser?.id || row.isWorkspaceOwner}
                     >
-                      Delete
+                      Remove
                     </button>
                   </td>
                 </tr>
@@ -250,6 +275,65 @@ export function UserManagement({ onToast }) {
           </table>
         )}
       </section>
+
+      {currentUser?.workspacesEnabled && (
+        <section className="module-panel glass">
+          <div className="panel-head">
+            <div>
+              <h2 className="panel-title">Add an existing account</h2>
+              <p className="panel-subtitle">
+                Add someone who already signs in to another workspace. They keep the same email and password.
+              </p>
+            </div>
+          </div>
+          <form className="questionnaire-grid" onSubmit={handleAddExistingMember}>
+            <label>
+              <span>Account email</span>
+              <input
+                type="email"
+                value={existingMemberForm.email}
+                onChange={(event) => setExistingMemberForm((current) => ({ ...current, email: event.target.value }))}
+                required
+              />
+            </label>
+            <label>
+              <span>Role in this workspace</span>
+              <select
+                value={existingMemberForm.role}
+                onChange={(event) => setExistingMemberForm((current) => ({ ...current, role: event.target.value, providerId: "" }))}
+              >
+                {ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {existingMemberForm.role === "doctor" && (
+              <label>
+                <span>Doctor record in this workspace</span>
+                <select
+                  value={existingMemberForm.providerId}
+                  onChange={(event) => setExistingMemberForm((current) => ({ ...current, providerId: event.target.value }))}
+                  required
+                >
+                  <option value="">Choose a doctor</option>
+                  {providers.map((provider) => (
+                    <option key={provider.id} value={provider.id}>
+                      {provider.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="questionnaire-actions">
+              <button type="submit" className="primary-button" disabled={addingExistingMember}>
+                {addingExistingMember ? "Adding…" : "Add to this workspace"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
       <section className="module-panel glass">
         <div className="panel-head">

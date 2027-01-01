@@ -1,6 +1,14 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { User, Workspace, runWithWorkspace } from "./db.js";
+import {
+  DEFAULT_WORKSPACE_SLUG,
+  User,
+  Workspace,
+  WorkspaceMembership,
+  WORKSPACES_ENABLED,
+  getWorkspaceId,
+  runWithWorkspace,
+} from "./db.js";
 
 const SALT_ROUNDS = 10;
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "8h";
@@ -76,13 +84,14 @@ export async function verifyPassword(password, hash) {
   return bcrypt.compare(String(password || ""), String(hash || ""));
 }
 
-export function signToken(user) {
+export function signToken(user, membership = null) {
   return jwt.sign(
     {
       sub: String(user.id),
       email: user.email,
-      role: user.role,
-      workspaceId: user.workspaceId ?? null,
+      role: membership?.role ?? user.role,
+      providerId: membership?.providerId ?? null,
+      workspaceId: membership?.workspaceId ?? user.workspaceId ?? null,
     },
     getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN },
@@ -140,7 +149,14 @@ export async function ensureDefaultAdmin() {
   const fullName = process.env.ADMIN_NAME || "Clinic Administrator";
 
   const passwordHash = await hashPassword(password);
-  const admin = await User.create({ fullName, email, passwordHash, role: "admin", active: true });
+  const admin = await User.create({
+    workspaceId: getWorkspaceId(),
+    fullName,
+    email,
+    passwordHash,
+    role: "admin",
+    active: true,
+  });
 
   return admin;
 }
@@ -179,15 +195,36 @@ export function createAuthMiddleware(isDatabaseReady) {
         return res.status(401).json({ message: "Invalid or expired session." });
       }
       if (isDatabaseReady()) {
-        const workspace = user.workspaceId
-          ? await Workspace.findByPk(user.workspaceId)
-          : null;
-        if (!workspace || !workspace.active) {
+        const workspaceId = Number(payload.workspaceId ?? user.workspaceId);
+        const workspace =
+          Number.isInteger(workspaceId) && workspaceId > 0
+            ? await Workspace.findByPk(workspaceId)
+            : null;
+        if (
+          !workspace ||
+          !workspace.active ||
+          (!WORKSPACES_ENABLED && workspace.slug !== DEFAULT_WORKSPACE_SLUG)
+        ) {
+          return res.status(401).json({ message: "Invalid or expired session." });
+        }
+        const membership = await WorkspaceMembership.findOne({
+          where: { userId: user.id, workspaceId: workspace.id },
+          hooks: false,
+        });
+        if (!membership?.active) {
           return res.status(401).json({ message: "Invalid or expired session." });
         }
         req.workspaceId = workspace.id;
+        req.membership = membership;
+        req.user = {
+          ...sanitizeUser(user),
+          role: membership.role,
+          providerId: membership.providerId,
+          workspaceId: workspace.id,
+        };
+      } else {
+        req.user = user;
       }
-      req.user = user;
       if (req.workspaceId != null) {
         return runWithWorkspace(req.workspaceId, next);
       }

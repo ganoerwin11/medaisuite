@@ -103,7 +103,33 @@ export function AuthProvider({ children }) {
     );
   }
 
-  const value = { user, status, login, loginWithGoogle, registerWorkspace, logout, apiFetch };
+  async function switchWorkspace(workspaceId) {
+    const response = await apiFetch("/api/auth/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId: Number(workspaceId) }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.message || "Could not switch workspaces.");
+    }
+    localStorage.setItem(TOKEN_KEY, body.token);
+    setToken(body.token);
+    setUser(body.user);
+    setStatus("signedIn");
+    return body.user;
+  }
+
+  const value = {
+    user,
+    status,
+    login,
+    loginWithGoogle,
+    registerWorkspace,
+    switchWorkspace,
+    logout,
+    apiFetch,
+  };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

@@ -22,6 +22,7 @@ import {
   ReceptionistSetting,
   SecurityLog,
   User,
+  WorkspaceMembership,
   UsageLog,
   VoiceSession,
   Widget,
@@ -431,13 +432,20 @@ async function initializeDatabase() {
       receptionistQuestions = await readQuestions();
       let admin = await ensureDefaultAdmin();
       if (!admin) {
-        admin = await User.findOne({
-          where: { role: "admin" },
+        const adminMembership = await WorkspaceMembership.findOne({
+          where: { workspaceId: workspace.id, role: "admin", active: true },
           order: [["createdAt", "ASC"]],
         });
+        admin = adminMembership ? await User.findByPk(adminMembership.userId) : null;
       }
       if (admin && !workspace.ownerUserId) {
         await workspace.update({ ownerUserId: admin.id });
+      }
+      if (admin) {
+        await WorkspaceMembership.findOrCreate({
+          where: { userId: admin.id, workspaceId: workspace.id },
+          defaults: { role: "admin", active: true },
+        });
       }
     });
 
@@ -1562,19 +1570,18 @@ app.post("/api/workspaces/register", workspaceRegistrationLimiter, async (req, r
         active: true,
         passwordHash: await hashPassword(password),
       }, { transaction });
+      const membership = await WorkspaceMembership.create({
+        workspaceId: workspace.id,
+        userId: createdUser.id,
+        role: "admin",
+        active: true,
+      }, { transaction });
       await workspace.update({ ownerUserId: createdUser.id }, { transaction });
-      createdUser.workspace = workspace;
-      createdUser.isWorkspaceOwner = true;
-      return createdUser;
+      return { user: createdUser, workspace, membership };
     });
     return res.status(201).json({
-      token: signToken(user),
-      user: {
-        ...sanitizeUser(user),
-        workspace: { id: user.workspace.id, name: user.workspace.name, slug: user.workspace.slug },
-        isWorkspaceOwner: true,
-        workspacesEnabled: WORKSPACES_ENABLED,
-      },
+      token: signToken(user.user, user.membership),
+      user: await serializeSessionUser(user.user, user.membership),
     });
   } catch (error) {
     if (error.name === "SequelizeUniqueConstraintError") {
@@ -1597,13 +1604,80 @@ function requireDatabase(res) {
   return true;
 }
 
-async function serializeSessionUser(user) {
-  const workspace = user?.workspaceId ? await Workspace.findByPk(user.workspaceId) : null;
+async function serializeSessionUser(user, selectedMembership = null) {
+  const memberships = pgReady ? await listUserWorkspaceMemberships(user.id) : [];
+  const current = memberships.find(
+    ({ membership }) =>
+      Number(membership.workspaceId) ===
+      Number(selectedMembership?.workspaceId ?? user.workspaceId),
+  ) || memberships[0] || null;
+  const workspace = current?.workspace || null;
   return {
     ...sanitizeUser(user),
-    workspace: workspace ? { id: workspace.id, name: workspace.name, slug: workspace.slug } : null,
+    role: current?.membership.role || user.role,
+    providerId: current?.membership.providerId ?? null,
+    workspaceId: workspace?.id ?? null,
+    workspace: workspace
+      ? { id: workspace.id, name: workspace.name, slug: workspace.slug }
+      : null,
+    workspaces: memberships.map(({ membership, workspace: memberWorkspace }) => ({
+      id: memberWorkspace.id,
+      name: memberWorkspace.name,
+      slug: memberWorkspace.slug,
+      role: membership.role,
+      isWorkspaceOwner: memberWorkspace.ownerUserId === user.id,
+    })),
     isWorkspaceOwner: Boolean(workspace && workspace.ownerUserId === user.id),
     workspacesEnabled: WORKSPACES_ENABLED,
+  };
+}
+
+async function listUserWorkspaceMemberships(userId) {
+  let workspaceId;
+  if (!WORKSPACES_ENABLED) {
+    const defaultWorkspace = await Workspace.findOne({
+      where: { slug: DEFAULT_WORKSPACE_SLUG, active: true },
+    });
+    if (!defaultWorkspace) return [];
+    workspaceId = defaultWorkspace.id;
+  }
+
+  const where = { userId, active: true };
+  if (workspaceId) where.workspaceId = workspaceId;
+  const memberships = await WorkspaceMembership.findAll({
+    where,
+    hooks: false,
+    order: [["createdAt", "ASC"]],
+  });
+  if (!memberships.length) return [];
+  const workspaces = await Workspace.findAll({
+    where: {
+      id: { [Op.in]: memberships.map((membership) => membership.workspaceId) },
+      active: true,
+    },
+  });
+  const workspaceById = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  return memberships.flatMap((membership) => {
+    const workspace = workspaceById.get(membership.workspaceId);
+    return workspace ? [{ membership, workspace }] : [];
+  });
+}
+
+async function selectUserWorkspaceMembership(user) {
+  const memberships = await listUserWorkspaceMemberships(user.id);
+  return memberships.find(
+    ({ workspace }) => Number(workspace.id) === Number(user.workspaceId),
+  ) || memberships[0] || null;
+}
+
+function serializeWorkspaceMember(user, membership, workspace) {
+  return {
+    ...sanitizeUser(user),
+    workspaceId: membership.workspaceId,
+    role: membership.role,
+    active: Boolean(user.active && membership.active),
+    providerId: membership.providerId,
+    isWorkspaceOwner: workspace?.ownerUserId === user.id,
   };
 }
 
@@ -1658,10 +1732,17 @@ app.post("/api/auth/login", loginRateLimiter, async (req, res) => {
     return res.status(401).json({ message: "Invalid email or password." });
   }
 
+  const selected = pgReady ? await selectUserWorkspaceMembership(user) : null;
+  if (pgReady && !selected) {
+    return res.status(401).json({ message: "Invalid or expired session." });
+  }
   if (typeof user.update === "function") {
     await user.update({ lastLoginAt: new Date() });
   }
-  res.json({ token: signToken(user), user: await serializeSessionUser(user) });
+  res.json({
+    token: signToken(user, selected?.membership),
+    user: await serializeSessionUser(user, selected?.membership),
+  });
 });
 
 app.get("/api/auth/google-config", (_req, res) => {
@@ -1710,14 +1791,58 @@ app.post("/api/auth/google", async (req, res) => {
       role: "client",
       active: true,
     });
+    await WorkspaceMembership.create({
+      workspaceId: workspace.id,
+      userId: user.id,
+      role: "client",
+      active: true,
+    });
   }
 
+  const selected = await selectUserWorkspaceMembership(user);
+  if (!selected) {
+    return res.status(403).json({
+      message: "Ask a workspace administrator to add your account to an active workspace.",
+    });
+  }
   await user.update({ lastLoginAt: new Date() });
-  res.json({ token: signToken(user), user: await serializeSessionUser(user) });
+  res.json({
+    token: signToken(user, selected.membership),
+    user: await serializeSessionUser(user, selected.membership),
+  });
 });
 
 app.get("/api/auth/me", requireAuth, async (req, res) => {
-  res.json(await serializeSessionUser(req.user));
+  res.json(await serializeSessionUser(req.user, req.membership));
+});
+
+app.post("/api/auth/workspace", requireAuth, async (req, res) => {
+  if (!requireDatabase(res)) return;
+  const workspaceId = Number(req.body?.workspaceId);
+  if (!Number.isInteger(workspaceId) || workspaceId <= 0) {
+    return res.status(400).json({ message: "Choose a valid workspace." });
+  }
+
+  const [membership, workspace] = await Promise.all([
+    WorkspaceMembership.findOne({
+      where: { userId: req.user.id, workspaceId, active: true },
+      hooks: false,
+    }),
+    Workspace.findOne({ where: { id: workspaceId, active: true } }),
+  ]);
+  if (
+    !membership ||
+    !workspace ||
+    (!WORKSPACES_ENABLED && workspace.slug !== DEFAULT_WORKSPACE_SLUG)
+  ) {
+    return res.status(403).json({ message: "You do not have access to that workspace." });
+  }
+
+  const user = { ...req.user, workspaceId: workspace.id, role: membership.role };
+  return res.json({
+    token: signToken(user, membership),
+    user: await serializeSessionUser(user, membership),
+  });
 });
 
 app.post("/api/auth/logout", requireAuth, async (_req, res) => {
@@ -1727,11 +1852,19 @@ app.post("/api/auth/logout", requireAuth, async (_req, res) => {
 app.get("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) => {
   if (!requireDatabase(res)) return;
   const workspace = await Workspace.findByPk(req.workspaceId);
-  const users = await User.findAll({ order: [["createdAt", "ASC"]] });
-  res.json(users.map((user) => ({
-    ...sanitizeUser(user),
-    isWorkspaceOwner: user.id === workspace?.ownerUserId,
-  })));
+  const memberships = await WorkspaceMembership.findAll({
+    order: [["createdAt", "ASC"]],
+  });
+  if (!memberships.length) return res.json([]);
+  const users = await User.findAll({
+    where: { id: { [Op.in]: memberships.map((membership) => membership.userId) } },
+    order: [["createdAt", "ASC"]],
+  });
+  const usersById = new Map(users.map((user) => [user.id, user]));
+  res.json(memberships.flatMap((membership) => {
+    const user = usersById.get(membership.userId);
+    return user ? [serializeWorkspaceMember(user, membership, workspace)] : [];
+  }));
 });
 
 app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) => {
@@ -1754,15 +1887,25 @@ app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) 
   if (role === "doctor" && providerId === undefined) return;
 
   try {
-    const user = await User.create({
-      workspaceId: req.workspaceId,
-      fullName,
-      email,
-      role,
-      providerId,
-      passwordHash: await hashPassword(password),
+    const { user, membership } = await sequelize.transaction(async (transaction) => {
+      const user = await User.create({
+        workspaceId: req.workspaceId,
+        fullName,
+        email,
+        role,
+        passwordHash: await hashPassword(password),
+      }, { transaction });
+      const membership = await WorkspaceMembership.create({
+        workspaceId: req.workspaceId,
+        userId: user.id,
+        role,
+        providerId,
+        active: true,
+      }, { transaction });
+      return { user, membership };
     });
-    res.status(201).json(sanitizeUser(user));
+    const workspace = await Workspace.findByPk(req.workspaceId);
+    res.status(201).json(serializeWorkspaceMember(user, membership, workspace));
   } catch (error) {
     if (error.name === "SequelizeUniqueConstraintError") {
       return res.status(409).json({ message: "A user with that email already exists." });
@@ -1772,6 +1915,55 @@ app.post("/api/auth/users", requireAuth, requireRole("admin"), async (req, res) 
   }
 });
 
+app.post("/api/auth/workspace-members", requireAuth, requireRole("admin"), async (req, res) => {
+  if (!WORKSPACES_ENABLED) {
+    return res.status(404).json({ message: "Cross-workspace membership is disabled." });
+  }
+  if (!requireDatabase(res)) return;
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  const role = String(req.body?.role || "staff");
+  if (!EMAIL_PATTERN.test(email)) {
+    return res.status(400).json({ message: "Enter a valid email address." });
+  }
+  if (!ROLES.includes(role)) {
+    return res.status(400).json({ message: `Role must be one of: ${ROLES.join(", ")}.` });
+  }
+
+  const user = await User.findOne({ where: { email } });
+  if (!user) {
+    return res.status(404).json({ message: "No account exists for that email address." });
+  }
+  if (!user.active) {
+    return res.status(409).json({ message: "That account is disabled." });
+  }
+  const existing = await WorkspaceMembership.findOne({
+    where: { userId: user.id, workspaceId: req.workspaceId },
+  });
+  if (existing) {
+    return res.status(409).json({ message: "That user already belongs to this workspace." });
+  }
+
+  const providerId = role === "doctor" ? await validDoctorProviderId(req.body?.providerId, res) : null;
+  if (role === "doctor" && providerId === undefined) return;
+  let membership;
+  try {
+    membership = await WorkspaceMembership.create({
+      userId: user.id,
+      role,
+      providerId,
+      active: true,
+    });
+  } catch (error) {
+    if (error.name === "SequelizeUniqueConstraintError") {
+      return res.status(409).json({ message: "That user already belongs to this workspace." });
+    }
+    console.error("Could not add workspace membership:", error.message);
+    return res.status(500).json({ message: "Could not add the account to this workspace." });
+  }
+  const workspace = await Workspace.findByPk(req.workspaceId);
+  return res.status(201).json(serializeWorkspaceMember(user, membership, workspace));
+});
+
 app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, res) => {
   if (!requireDatabase(res)) return;
 
@@ -1779,16 +1971,23 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
   if (!user) {
     return res.status(404).json({ message: "User not found." });
   }
+  const membership = await WorkspaceMembership.findOne({
+    where: { userId: user.id, workspaceId: req.workspaceId },
+  });
+  if (!membership) {
+    return res.status(404).json({ message: "User is not a member of this workspace." });
+  }
 
   const workspace = await Workspace.findByPk(req.workspaceId);
   const isWorkspaceOwner = workspace?.ownerUserId === user.id;
-  const updates = {};
-  if (req.body?.fullName !== undefined) updates.fullName = String(req.body.fullName).trim();
+  const userUpdates = {};
+  const membershipUpdates = {};
+  if (req.body?.fullName !== undefined) userUpdates.fullName = String(req.body.fullName).trim();
   if (req.body?.active !== undefined) {
     if (isWorkspaceOwner && !req.body.active) {
       return res.status(400).json({ message: "The workspace owner cannot be disabled." });
     }
-    updates.active = Boolean(req.body.active);
+    userUpdates.active = Boolean(req.body.active);
   }
   if (req.body?.role !== undefined) {
     if (!ROLES.includes(req.body.role)) {
@@ -1800,24 +1999,25 @@ app.patch("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, 
     if (isWorkspaceOwner && req.body.role !== "admin") {
       return res.status(400).json({ message: "The workspace owner must remain an administrator." });
     }
-    updates.role = req.body.role;
-    if (req.body.role !== "doctor") updates.providerId = null;
+    membershipUpdates.role = req.body.role;
+    if (req.body.role !== "doctor") membershipUpdates.providerId = null;
   }
   if (req.body?.providerId !== undefined) {
-    const role = updates.role || user.role;
+    const role = membershipUpdates.role || membership.role;
     const providerId = role === "doctor" ? await validDoctorProviderId(req.body.providerId, res) : null;
     if (role === "doctor" && providerId === undefined) return;
-    updates.providerId = providerId;
+    membershipUpdates.providerId = providerId;
   }
   if (req.body?.password) {
     if (String(req.body.password).length < 8) {
       return res.status(400).json({ message: "Password must be at least 8 characters." });
     }
-    updates.passwordHash = await hashPassword(req.body.password);
+    userUpdates.passwordHash = await hashPassword(req.body.password);
   }
 
-  await user.update(updates);
-  res.json(sanitizeUser(user));
+  if (Object.keys(userUpdates).length) await user.update(userUpdates);
+  if (Object.keys(membershipUpdates).length) await membership.update(membershipUpdates);
+  res.json(serializeWorkspaceMember(user, membership, workspace));
 });
 
 app.delete("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req, res) => {
@@ -1828,14 +2028,20 @@ app.delete("/api/auth/users/:id", requireAuth, requireRole("admin"), async (req,
     return res.status(404).json({ message: "User not found." });
   }
   if (user.id === req.user.id) {
-    return res.status(400).json({ message: "You cannot delete your own account." });
+    return res.status(400).json({ message: "You cannot remove yourself from this workspace." });
   }
   const workspace = await Workspace.findByPk(req.workspaceId);
   if (workspace?.ownerUserId === user.id) {
-    return res.status(400).json({ message: "The workspace owner cannot be deleted." });
+    return res.status(400).json({ message: "The workspace owner cannot be removed." });
   }
 
-  await user.destroy();
+  const membership = await WorkspaceMembership.findOne({
+    where: { userId: user.id, workspaceId: req.workspaceId },
+  });
+  if (!membership) {
+    return res.status(404).json({ message: "User is not a member of this workspace." });
+  }
+  await membership.destroy();
   res.sendStatus(204);
 });
 

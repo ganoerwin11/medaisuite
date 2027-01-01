@@ -42,7 +42,7 @@ sequelize.addHook("beforeDefine", (attributes, options) => {
       type: DataTypes.INTEGER,
       allowNull: true,
       references: { model: "workspaces", key: "id" },
-      onDelete: "CASCADE",
+      onDelete: options.tableName === "users" ? "RESTRICT" : "CASCADE",
     };
   }
 });
@@ -343,6 +343,30 @@ export const Provider = sequelize.define(
   { tableName: "providers" },
 );
 
+export const WorkspaceMembership = sequelize.define(
+  "WorkspaceMembership",
+  {
+    userId: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      references: { model: "users", key: "id" },
+      onDelete: "CASCADE",
+    },
+    role: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "staff" },
+    active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    providerId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      references: { model: "providers", key: "id" },
+      onDelete: "SET NULL",
+    },
+  },
+  {
+    tableName: "workspace_memberships",
+    indexes: [{ unique: true, fields: ["workspace_id", "user_id"] }],
+  },
+);
+
 // A doctor's working hours on one weekday. A doctor with no rows uses the clinic's hours.
 export const ProviderSchedule = sequelize.define(
   "ProviderSchedule",
@@ -547,7 +571,6 @@ AvailabilitySlot.belongsTo(Provider, { foreignKey: "providerId" });
 Provider.hasMany(Appointment, { foreignKey: "providerId" });
 Appointment.belongsTo(Provider, { foreignKey: "providerId" });
 Provider.hasMany(User, { foreignKey: "providerId", onDelete: "SET NULL" });
-User.belongsTo(Provider, { foreignKey: "providerId" });
 User.hasMany(Appointment, { foreignKey: "userId", onDelete: "SET NULL" });
 Appointment.belongsTo(User, { foreignKey: "userId" });
 AvailabilitySlot.hasOne(Appointment, { foreignKey: "slotId" });
@@ -593,11 +616,15 @@ Assistant.hasMany(UsageLog, { foreignKey: "assistantId", as: "usageLogs", onDele
 UsageLog.belongsTo(Assistant, { foreignKey: "assistantId", as: "assistant" });
 Widget.hasMany(UsageLog, { foreignKey: "widgetId", as: "usageLogs", onDelete: "SET NULL" });
 UsageLog.belongsTo(Widget, { foreignKey: "widgetId", as: "widget" });
-Workspace.hasMany(User, { foreignKey: "workspaceId", as: "members", onDelete: "CASCADE" });
-User.belongsTo(Workspace, { foreignKey: "workspaceId", as: "workspace" });
+User.belongsTo(Workspace, { foreignKey: "workspaceId", as: "workspace", onDelete: "RESTRICT" });
+Workspace.hasMany(WorkspaceMembership, { foreignKey: "workspaceId", as: "memberships", onDelete: "CASCADE" });
+WorkspaceMembership.belongsTo(Workspace, { foreignKey: "workspaceId", as: "workspace" });
+User.hasMany(WorkspaceMembership, { foreignKey: "userId", as: "workspaceMemberships", onDelete: "CASCADE" });
+WorkspaceMembership.belongsTo(User, { foreignKey: "userId", as: "user", onDelete: "CASCADE" });
+WorkspaceMembership.belongsTo(Provider, { foreignKey: "providerId", as: "provider", onDelete: "SET NULL" });
 
 for (const model of Object.values(sequelize.models)) {
-  if (!model.rawAttributes.workspaceId) continue;
+  if (model === User || !model.rawAttributes.workspaceId) continue;
 
   const applyWorkspaceFilter = (options) => {
     const workspaceId = getWorkspaceId();
@@ -688,6 +715,7 @@ export async function connectAndSync() {
     const indexName = `${tableName}_workspace_id_idx`;
     await sequelize.query(`CREATE INDEX IF NOT EXISTS "${indexName}" ON ${table} ("workspace_id")`);
     const constraintName = `${tableName}_workspace_id_fkey`;
+    const onDelete = model === User ? "RESTRICT" : "CASCADE";
     await sequelize.query(`
       DO $$
       BEGIN
@@ -696,7 +724,7 @@ export async function connectAndSync() {
         ) THEN
           ALTER TABLE ${table}
             ADD CONSTRAINT "${constraintName}"
-            FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE CASCADE;
+            FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE ${onDelete};
         END IF;
       END $$;
     `);
@@ -704,6 +732,12 @@ export async function connectAndSync() {
       `ALTER TABLE ${table} ALTER COLUMN "workspace_id" SET NOT NULL`,
     );
   }
+  await sequelize.query(`
+    ALTER TABLE "users" DROP CONSTRAINT IF EXISTS "users_workspace_id_fkey";
+    ALTER TABLE "users"
+      ADD CONSTRAINT "users_workspace_id_fkey"
+      FOREIGN KEY ("workspace_id") REFERENCES "workspaces"("id") ON DELETE RESTRICT;
+  `);
   await sequelize.query(`
     CREATE SEQUENCE IF NOT EXISTS "receptionist_settings_id_seq";
     ALTER TABLE "receptionist_settings"
@@ -752,6 +786,13 @@ export async function connectAndSync() {
       ADD COLUMN IF NOT EXISTS "provider_id" INTEGER REFERENCES "providers"("id") ON DELETE SET NULL;
     CREATE INDEX IF NOT EXISTS "appointments_clinic_id_starts_at"
       ON "appointments" ("clinic_id", "starts_at");
+  `);
+  await sequelize.query(`
+    INSERT INTO "workspace_memberships"
+      ("workspace_id", "user_id", "role", "active", "provider_id", "created_at", "updated_at")
+    SELECT "workspace_id", "id", "role", TRUE, "provider_id", NOW(), NOW()
+    FROM "users"
+    ON CONFLICT ("workspace_id", "user_id") DO NOTHING;
   `);
   await sequelize.query('DROP TABLE IF EXISTS "voice_recordings"');
   await sequelize.query(

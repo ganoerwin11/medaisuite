@@ -35,7 +35,9 @@ const {
 } = await import("./workspaceSecrets.js");
 const {
   Clinic,
+  User,
   WORKSPACES_ENABLED,
+  WorkspaceMembership,
   runWithWorkspace,
   workspacesEnabled,
 } = await import("./db.js");
@@ -103,7 +105,19 @@ test("login succeeds with the demo admin credentials and exposes the session via
     assert.equal(me.email, DEMO_ADMIN_EMAIL);
     assert.equal(me.role, "admin");
     assert.equal(me.passwordHash, undefined);
+    assert.ok(Array.isArray(me.workspaces));
   });
+});
+
+test("session tokens carry the selected workspace membership role", () => {
+  const token = signToken(
+    { id: 41, email: "shared@example.com", role: "admin", workspaceId: 17 },
+    { role: "doctor", providerId: 92, workspaceId: 29 },
+  );
+  const payload = verifyToken(token);
+  assert.equal(payload.role, "doctor");
+  assert.equal(payload.providerId, 92);
+  assert.equal(payload.workspaceId, 29);
 });
 
 test("login rejects incorrect credentials", async () => {
@@ -126,6 +140,28 @@ test("protected endpoints require a valid bearer token", async () => {
       headers: { Authorization: "Bearer not-a-real-token" },
     });
     assert.equal(withBadToken.status, 401);
+  });
+});
+
+test("workspace switching requires an authenticated database session", async () => {
+  await withServer(async (port) => {
+    const anonymous = await fetch(`http://127.0.0.1:${port}/api/auth/workspace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId: 29 }),
+    });
+    assert.equal(anonymous.status, 401);
+
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/auth/workspace`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ workspaceId: 29 }),
+    });
+    assert.equal(response.status, 503);
   });
 });
 
@@ -200,15 +236,21 @@ test("database queries are scoped to the active workspace", async () => {
   const firstQuery = { where: { active: true } };
   const secondQuery = { where: { active: true } };
   const updateQuery = { where: { id: 8 }, attributes: { name: "Updated clinic" } };
+  const userQuery = { where: { email: "shared@example.com" } };
+  const membershipQuery = { where: { userId: 8 } };
 
   await runWithWorkspace(17, () => Clinic.runHooks("beforeFind", firstQuery));
   await runWithWorkspace(29, () => Clinic.runHooks("beforeFind", secondQuery));
   await runWithWorkspace(17, () => Clinic.runHooks("beforeBulkUpdate", updateQuery));
+  await runWithWorkspace(17, () => User.runHooks("beforeFind", userQuery));
+  await runWithWorkspace(29, () => WorkspaceMembership.runHooks("beforeFind", membershipQuery));
 
   assert.deepEqual(firstQuery.where, { active: true, workspaceId: 17 });
   assert.deepEqual(secondQuery.where, { active: true, workspaceId: 29 });
   assert.deepEqual(updateQuery.where, { id: 8, workspaceId: 17 });
   assert.equal(updateQuery.attributes.workspaceId, 17);
+  assert.deepEqual(userQuery.where, { email: "shared@example.com" });
+  assert.deepEqual(membershipQuery.where, { userId: 8, workspaceId: 29 });
 });
 
 test("login rate limiter blocks repeated attempts and supplies Retry-After", () => {
@@ -548,7 +590,29 @@ test("user management endpoints require an admin session and a connected databas
   });
 });
 
-test("deleting a user requires an admin session and a connected database", async () => {
+test("adding an existing workspace member is protected and mode-gated", async () => {
+  await withServer(async (port) => {
+    const anonymous = await fetch(`http://127.0.0.1:${port}/api/auth/workspace-members`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "existing@example.com", role: "staff" }),
+    });
+    assert.equal(anonymous.status, 401);
+
+    const token = await login(port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/auth/workspace-members`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email: "existing@example.com", role: "staff" }),
+    });
+    assert.equal(response.status, WORKSPACES_ENABLED ? 503 : 404);
+  });
+});
+
+test("removing a workspace member requires an admin session and a connected database", async () => {
   await withServer(async (port) => {
     const token = await login(port);
     const response = await fetch(`http://127.0.0.1:${port}/api/auth/users/123`, {

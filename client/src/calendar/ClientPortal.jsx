@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext.jsx";
+import { WorkspaceSwitcher } from "../auth/WorkspaceSwitcher.jsx";
 import { PublicBookingPage } from "./PublicBookingPage.jsx";
 import { fetchClientAppointments, submitClientBooking } from "./availabilityApi.js";
 import "./availability-calendar.css";
@@ -44,6 +45,7 @@ export function ClientPortal() {
           <strong>{user?.fullName || "My appointments"}</strong>
           <span className="public-booking-muted"> {user?.email}</span>
         </div>
+        <WorkspaceSwitcher className="client-workspace-switcher" />
         <button type="button" className="calendar-secondary-button" onClick={logout}>
           Sign out
         </button>
