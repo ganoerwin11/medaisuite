@@ -312,11 +312,26 @@ export function VoiceWidgetManager({ onToast }) {
 
   if (loading) {
     return (
-      <section className="assistant-page" aria-live="polite">
-        <div className="assistant-loading">
-          <span className="assistant-loading-indicator" />
-          <span>Loading your assistants and widgets...</span>
+      <section
+        className="assistant-page assistant-loading-skeleton"
+        role="status"
+        aria-label="Loading assistants and widgets"
+        aria-busy="true"
+      >
+        <div className="assistant-skeleton-header" aria-hidden="true">
+          <div className="skeleton-shimmer assistant-skeleton-mark" />
+          <div className="assistant-skeleton-heading">
+            <div className="skeleton-shimmer assistant-skeleton-line short" />
+            <div className="skeleton-shimmer assistant-skeleton-line title" />
+            <div className="skeleton-shimmer assistant-skeleton-line medium" />
+          </div>
         </div>
+        <div className="assistant-skeleton-cards" aria-hidden="true">
+          {Array.from({ length: 3 }, (_, index) => (
+            <div className="skeleton-shimmer assistant-skeleton-card" key={index} />
+          ))}
+        </div>
+        <div className="skeleton-shimmer assistant-skeleton-panel" aria-hidden="true" />
       </section>
     );
   }

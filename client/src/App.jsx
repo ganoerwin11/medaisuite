@@ -27,7 +27,6 @@ import { TelephonyProviderAdapter } from "./telephony/TelephonyProviderAdapter.j
 import { useAuth } from "./auth/AuthContext.jsx";
 import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
-import { WorkspaceLoadingSkeleton } from "./auth/WorkspaceLoadingSkeleton.jsx";
 import { WorkspaceSwitcher } from "./auth/WorkspaceSwitcher.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
@@ -135,31 +134,64 @@ function LoadingScreen() {
   );
 }
 
-function App() {
-  const { status, user, isWorkspaceSwitching } = useAuth();
-  if (status === "loading") return <LoadingScreen />;
-  if (status !== "signedIn") return <Login />;
-  if (user?.role === "client") {
-    return (
-      <ClientPortal
-        key={user.workspace?.id || "default"}
-        isWorkspaceSwitching={isWorkspaceSwitching}
-      />
-    );
-  }
+function DashboardContentSkeleton() {
   return (
-    <Dashboard
-      key={user.workspace?.id || "default"}
-      isWorkspaceSwitching={isWorkspaceSwitching}
-    />
+    <div
+      className="content dashboard-skeleton"
+      role="status"
+      aria-label="Loading workspace content"
+      aria-busy="true"
+    >
+      <div className="dashboard-skeleton-heading" aria-hidden="true">
+        <div className="skeleton-shimmer skeleton-heading-line" />
+        <div className="skeleton-shimmer skeleton-copy-line" />
+      </div>
+      <div className="dashboard-skeleton-metrics" aria-hidden="true">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div className="glass dashboard-skeleton-card" key={index}>
+            <div className="skeleton-shimmer skeleton-line skeleton-line-medium" />
+            <div className="skeleton-shimmer skeleton-metric-value" />
+            <div className="skeleton-shimmer skeleton-line skeleton-line-short" />
+          </div>
+        ))}
+      </div>
+      <div className="dashboard-skeleton-panels" aria-hidden="true">
+        <div className="glass dashboard-skeleton-card">
+          <div className="skeleton-shimmer skeleton-line skeleton-line-medium" />
+          <div className="skeleton-shimmer skeleton-chart-area" />
+        </div>
+        <div className="glass dashboard-skeleton-card">
+          <div className="skeleton-shimmer skeleton-line skeleton-line-short" />
+          <div className="skeleton-shimmer skeleton-chart-area" />
+        </div>
+      </div>
+      <div className="glass dashboard-skeleton-activity" aria-hidden="true">
+        <div className="skeleton-shimmer skeleton-line skeleton-line-medium" />
+        {Array.from({ length: 4 }, (_, index) => (
+          <div className="skeleton-shimmer skeleton-activity-row" key={index} />
+        ))}
+      </div>
+    </div>
   );
 }
 
-function Dashboard({ isWorkspaceSwitching }) {
-  const { user, logout, apiFetch, completeWorkspaceSwitch } = useAuth();
-  const workspaceId = user?.workspace?.id;
+function App() {
+  const { status, user } = useAuth();
+  if (status === "loading") return <LoadingScreen />;
+  if (status !== "signedIn") return <Login />;
+  if (user?.role === "client") {
+    return <ClientPortal key={user.workspace?.id || "default"} />;
+  }
+  return <Dashboard key={user.workspace?.id || "default"} />;
+}
+
+function Dashboard() {
+  const { user, logout, apiFetch } = useAuth();
   const [view, setView] = useState("overview");
   const [activeNav, setActiveNav] = useState("Dashboard");
+  const [dashboardDataLoading, setDashboardDataLoading] = useState(true);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [questionsLoading, setQuestionsLoading] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
   const [search, setSearch] = useState("");
   const [period, setPeriod] = useState("Month");
@@ -194,8 +226,11 @@ function Dashboard({ isWorkspaceSwitching }) {
   const [dashboardDataError, setDashboardDataError] = useState("");
   const [errorLogs, setErrorLogs] = useState([]);
   const [errorLogsLoadError, setErrorLogsLoadError] = useState("");
+  const [errorLogsLoading, setErrorLogsLoading] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const initialContentLoading =
+    dashboardDataLoading || settingsLoading || questionsLoading;
 
   useEffect(() => {
     async function loadDashboardData() {
@@ -257,7 +292,7 @@ function Dashboard({ isWorkspaceSwitching }) {
           "Dashboard data could not be loaded. Please try again.",
         );
       } finally {
-        completeWorkspaceSwitch(workspaceId);
+        setDashboardDataLoading(false);
       }
     }
 
@@ -282,7 +317,7 @@ function Dashboard({ isWorkspaceSwitching }) {
       }
     }, 15000);
     return () => window.clearInterval(refreshCalls);
-  }, [apiFetch, completeWorkspaceSwitch, workspaceId]);
+  }, []);
 
   const telephonyAdapter = useMemo(
     () => new TelephonyProviderAdapter(provider || "unconfigured", apiFetch),
@@ -351,6 +386,8 @@ function Dashboard({ isWorkspaceSwitching }) {
         }
       } catch (error) {
         console.warn("Could not load saved receptionist questions.", error);
+      } finally {
+        setQuestionsLoading(false);
       }
     }
 
@@ -360,6 +397,7 @@ function Dashboard({ isWorkspaceSwitching }) {
   useEffect(() => {
     if (view !== "error-logs" || user?.role !== "admin") return;
     async function loadErrorLogs() {
+      setErrorLogsLoading(true);
       try {
         const response = await apiFetch("/api/error-logs");
         if (!response.ok) throw new Error("Could not load error logs.");
@@ -368,6 +406,8 @@ function Dashboard({ isWorkspaceSwitching }) {
         setErrorLogsLoadError("");
       } catch (error) {
         setErrorLogsLoadError(error.message || "Could not load error logs.");
+      } finally {
+        setErrorLogsLoading(false);
       }
     }
     loadErrorLogs();
@@ -382,6 +422,8 @@ function Dashboard({ isWorkspaceSwitching }) {
         }
       } catch (error) {
         console.warn("Could not load receptionist settings.", error);
+      } finally {
+        setSettingsLoading(false);
       }
     }
 
@@ -766,7 +808,9 @@ function Dashboard({ isWorkspaceSwitching }) {
           </div>
         </header>
 
-        {view === "overview" ? (
+        {initialContentLoading ? (
+          <DashboardContentSkeleton />
+        ) : view === "overview" ? (
           <Overview
             period={period}
             onPeriodChange={setPeriod}
@@ -784,7 +828,9 @@ function Dashboard({ isWorkspaceSwitching }) {
           <ErrorLogs
             logs={errorLogs}
             loadError={errorLogsLoadError}
+            loading={errorLogsLoading}
             onRefresh={async () => {
+              setErrorLogsLoading(true);
               try {
                 const response = await apiFetch("/api/error-logs");
                 if (!response.ok) throw new Error("Could not refresh error logs.");
@@ -793,6 +839,8 @@ function Dashboard({ isWorkspaceSwitching }) {
                 setErrorLogsLoadError("");
               } catch (error) {
                 setErrorLogsLoadError(error.message || "Could not refresh error logs.");
+              } finally {
+                setErrorLogsLoading(false);
               }
             }}
           />
@@ -821,12 +869,11 @@ function Dashboard({ isWorkspaceSwitching }) {
           {toast}
         </div>
       )}
-      {isWorkspaceSwitching && <WorkspaceLoadingSkeleton />}
     </div>
   );
 }
 
-function ErrorLogs({ logs, loadError, onRefresh }) {
+function ErrorLogs({ logs, loadError, loading, onRefresh }) {
   return (
     <div className="content error-logs-content">
       <section className="panel table-panel error-logs-panel">
@@ -839,7 +886,18 @@ function ErrorLogs({ logs, loadError, onRefresh }) {
             Refresh
           </button>
         </div>
-        {loadError ? (
+        {loading ? (
+          <div
+            className="error-logs-skeleton"
+            role="status"
+            aria-label="Loading error logs"
+            aria-busy="true"
+          >
+            {Array.from({ length: 5 }, (_, index) => (
+              <div className="skeleton-shimmer error-logs-skeleton-row" key={index} />
+            ))}
+          </div>
+        ) : loadError ? (
           <p className="error-logs-empty error" role="alert">{loadError}</p>
         ) : logs.length === 0 ? (
           <p className="error-logs-empty">No application errors have been recorded.</p>

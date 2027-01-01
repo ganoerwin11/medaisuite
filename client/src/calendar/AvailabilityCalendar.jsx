@@ -1262,7 +1262,21 @@ export function AvailabilityCalendar({ onToast, onBookSlot }) {
               <span className="calendar-timezone">{clinic?.timezone || "Clinic local time"}</span>
             </div>
 
-            {loading && <div className="calendar-loading"><span /> Loading live availability...</div>}
+            {loading && (
+              <div
+                className={`calendar-loading-skeleton ${view}`}
+                role="status"
+                aria-label="Loading live availability"
+                aria-busy="true"
+              >
+                {Array.from(
+                  { length: view === "month" ? 35 : view === "week" ? 7 : 8 },
+                  (_, index) => (
+                    <span className="skeleton-shimmer" key={index} aria-hidden="true" />
+                  ),
+                )}
+              </div>
+            )}
             {error && (
               <div className="calendar-error" role="alert">
                 <strong>Availability could not be loaded.</strong>

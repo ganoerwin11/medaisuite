@@ -21,22 +21,15 @@ export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY));
   const [user, setUser] = useState(null);
   const [status, setStatus] = useState("loading"); // loading | signedIn | signedOut
-  const [workspaceChangeTarget, setWorkspaceChangeTarget] = useState(null);
 
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);
     setStatus("signedOut");
-    setWorkspaceChangeTarget(null);
   }, []);
 
   const apiFetch = useMemo(() => createApiFetch(token, logout), [token, logout]);
-  const completeWorkspaceSwitch = useCallback((workspaceId) => {
-    setWorkspaceChangeTarget((target) =>
-      target != null && Number(target) === Number(workspaceId) ? null : target,
-    );
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,40 +104,29 @@ export function AuthProvider({ children }) {
   }
 
   async function switchWorkspace(workspaceId) {
-    const targetWorkspaceId = Number(workspaceId);
-    setWorkspaceChangeTarget(targetWorkspaceId);
-    try {
-      const response = await apiFetch("/api/auth/workspace", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId: targetWorkspaceId }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(body.message || "Could not switch workspaces.");
-      }
-      localStorage.setItem(TOKEN_KEY, body.token);
-      setToken(body.token);
-      setUser(body.user);
-      setStatus("signedIn");
-      return body.user;
-    } catch (error) {
-      setWorkspaceChangeTarget((target) =>
-        target != null && Number(target) === targetWorkspaceId ? null : target,
-      );
-      throw error;
+    const response = await apiFetch("/api/auth/workspace", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId: Number(workspaceId) }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.message || "Could not switch workspaces.");
     }
+    localStorage.setItem(TOKEN_KEY, body.token);
+    setToken(body.token);
+    setUser(body.user);
+    setStatus("signedIn");
+    return body.user;
   }
 
   const value = {
     user,
     status,
-    isWorkspaceSwitching: workspaceChangeTarget != null,
     login,
     loginWithGoogle,
     registerWorkspace,
     switchWorkspace,
-    completeWorkspaceSwitch,
     logout,
     apiFetch,
   };

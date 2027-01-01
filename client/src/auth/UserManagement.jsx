@@ -193,7 +193,20 @@ export function UserManagement({ onToast }) {
         </div>
 
         {loading ? (
-          <p className="panel-subtitle">Loading staff accounts…</p>
+          <div
+            className="user-management-skeleton"
+            role="status"
+            aria-label="Loading staff accounts"
+            aria-busy="true"
+          >
+            {Array.from({ length: 5 }, (_, index) => (
+              <div className="user-management-skeleton-row" key={index} aria-hidden="true">
+                {Array.from({ length: 6 }, (_, cellIndex) => (
+                  <span className="skeleton-shimmer" key={cellIndex} />
+                ))}
+              </div>
+            ))}
+          </div>
         ) : error ? (
           <p className="login-error" role="alert">
             {error}
