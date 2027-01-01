@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../auth/AuthContext.jsx";
+import { WorkspaceLoadingSkeleton } from "../auth/WorkspaceLoadingSkeleton.jsx";
 import { WorkspaceSwitcher } from "../auth/WorkspaceSwitcher.jsx";
 import { PublicBookingPage } from "./PublicBookingPage.jsx";
 import { fetchClientAppointments, submitClientBooking } from "./availabilityApi.js";
@@ -14,8 +15,9 @@ function formatAppointmentTime(appointment) {
   });
 }
 
-export function ClientPortal() {
-  const { apiFetch, user, logout } = useAuth();
+export function ClientPortal({ isWorkspaceSwitching }) {
+  const { apiFetch, user, logout, completeWorkspaceSwitch } = useAuth();
+  const workspaceId = user?.workspace?.id;
   const [appointments, setAppointments] = useState([]);
   const [loadError, setLoadError] = useState("");
 
@@ -25,8 +27,10 @@ export function ClientPortal() {
       setLoadError("");
     } catch (error) {
       setLoadError(error.message);
+    } finally {
+      completeWorkspaceSwitch(workspaceId);
     }
-  }, [apiFetch]);
+  }, [apiFetch, completeWorkspaceSwitch, workspaceId]);
 
   useEffect(() => {
     loadAppointments();
@@ -76,6 +80,9 @@ export function ClientPortal() {
         embedded
         workspaceSlug={user?.workspace?.slug}
       />
+      {isWorkspaceSwitching && (
+        <WorkspaceLoadingSkeleton variant="client" />
+      )}
     </div>
   );
 }

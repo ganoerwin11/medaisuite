@@ -27,6 +27,7 @@ import { TelephonyProviderAdapter } from "./telephony/TelephonyProviderAdapter.j
 import { useAuth } from "./auth/AuthContext.jsx";
 import { Login } from "./auth/Login.jsx";
 import { UserManagement } from "./auth/UserManagement.jsx";
+import { WorkspaceLoadingSkeleton } from "./auth/WorkspaceLoadingSkeleton.jsx";
 import { WorkspaceSwitcher } from "./auth/WorkspaceSwitcher.jsx";
 import { VoiceWidgetManager } from "./VoiceWidgetManager.jsx";
 import { AvailabilityCalendar } from "./calendar/AvailabilityCalendar.jsx";
@@ -135,17 +136,28 @@ function LoadingScreen() {
 }
 
 function App() {
-  const { status, user } = useAuth();
+  const { status, user, isWorkspaceSwitching } = useAuth();
   if (status === "loading") return <LoadingScreen />;
   if (status !== "signedIn") return <Login />;
   if (user?.role === "client") {
-    return <ClientPortal key={user.workspace?.id || "default"} />;
+    return (
+      <ClientPortal
+        key={user.workspace?.id || "default"}
+        isWorkspaceSwitching={isWorkspaceSwitching}
+      />
+    );
   }
-  return <Dashboard key={user.workspace?.id || "default"} />;
+  return (
+    <Dashboard
+      key={user.workspace?.id || "default"}
+      isWorkspaceSwitching={isWorkspaceSwitching}
+    />
+  );
 }
 
-function Dashboard() {
-  const { user, logout, apiFetch } = useAuth();
+function Dashboard({ isWorkspaceSwitching }) {
+  const { user, logout, apiFetch, completeWorkspaceSwitch } = useAuth();
+  const workspaceId = user?.workspace?.id;
   const [view, setView] = useState("overview");
   const [activeNav, setActiveNav] = useState("Dashboard");
   const [darkMode, setDarkMode] = useState(false);
@@ -244,6 +256,8 @@ function Dashboard() {
         setDashboardDataError(
           "Dashboard data could not be loaded. Please try again.",
         );
+      } finally {
+        completeWorkspaceSwitch(workspaceId);
       }
     }
 
@@ -268,7 +282,7 @@ function Dashboard() {
       }
     }, 15000);
     return () => window.clearInterval(refreshCalls);
-  }, []);
+  }, [apiFetch, completeWorkspaceSwitch, workspaceId]);
 
   const telephonyAdapter = useMemo(
     () => new TelephonyProviderAdapter(provider || "unconfigured", apiFetch),
@@ -807,6 +821,7 @@ function Dashboard() {
           {toast}
         </div>
       )}
+      {isWorkspaceSwitching && <WorkspaceLoadingSkeleton />}
     </div>
   );
 }
